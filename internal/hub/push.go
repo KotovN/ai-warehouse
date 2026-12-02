@@ -37,12 +37,13 @@ type PushOptions struct {
 
 // DiffItem describes one shareable local addition or modification.
 type DiffItem struct {
-	Kind       string           // "skill" | "rule" | "mcp"
-	Name       string           // asset name
+	Kind       string           // "skill" | "rule" | "doc" | "mcp"
+	Name       string           // asset name (or slash-separated relative path for doc)
 	Status     string           // "added" | "edited"
-	Source     string           // adapter ID where this version was read from
+	Source     string           // adapter ID or "docs"
 	SkillDir   string           // local skill dir (Kind == "skill")
 	Content    string           // rule markdown (Kind == "rule")
+	DocPath    string           // local doc file path (Kind == "doc")
 	Server     config.MCPServer // sanitized server definition (Kind == "mcp")
 	HadSecrets bool             // true if env/headers were stripped from MCP server
 }
@@ -245,6 +246,10 @@ func DiffLocalWithIgnore(root, scope, clonePath, fromTool string, ignore []strin
 	for _, r := range hubRes.Rules {
 		hubRules[r.Name] = r.Content
 	}
+	hubDocs := map[string]string{}
+	for _, d := range hubRes.Docs {
+		hubDocs[d.Path] = d.SrcPath
+	}
 	hubMCP := map[string]config.MCPServer{}
 	for name, s := range hubRes.MCP.Servers {
 		clean, _ := stripMCPSecrets(s)
@@ -255,17 +260,23 @@ func DiffLocalWithIgnore(root, scope, clonePath, fromTool string, ignore []strin
 	if err != nil {
 		return nil, err
 	}
+	scanDocs := true
 	if fromTool != "" {
-		var matched []tool.Adapter
-		for _, a := range adapters {
-			if strings.EqualFold(a.ID(), fromTool) {
-				matched = append(matched, a)
+		if strings.EqualFold(fromTool, "docs") {
+			adapters = nil
+		} else {
+			scanDocs = false
+			var matched []tool.Adapter
+			for _, a := range adapters {
+				if strings.EqualFold(a.ID(), fromTool) {
+					matched = append(matched, a)
+				}
 			}
+			if len(matched) == 0 {
+				return nil, fmt.Errorf("unknown tool %q (available: %s, docs)", fromTool, strings.Join(tool.ValidIDs(adapters), ", "))
+			}
+			adapters = matched
 		}
-		if len(matched) == 0 {
-			return nil, fmt.Errorf("unknown tool %q (available: %s)", fromTool, strings.Join(tool.ValidIDs(adapters), ", "))
-		}
-		adapters = matched
 	}
 
 	found := map[string]DiffItem{}
@@ -326,6 +337,21 @@ func DiffLocalWithIgnore(root, scope, clonePath, fromTool string, ignore []strin
 		}
 	}
 
+	// Knowledgebase docs/
+	if scanDocs {
+		if localDocs, derr := ReadLocalDocs(root, scope, hubRes.Warehouse.DocsDir); derr == nil {
+			for _, rel := range sortedStr(keys(localDocs)) {
+				localPath := localDocs[rel]
+				key := "doc:" + rel
+				if hubSrc, ok := hubDocs[rel]; !ok {
+					found[key] = DiffItem{Kind: "doc", Name: rel, Status: "added", Source: "docs", DocPath: localPath}
+				} else if !filesBytesEqual(localPath, hubSrc) {
+					found[key] = DiffItem{Kind: "doc", Name: rel, Status: "edited", Source: "docs", DocPath: localPath}
+				}
+			}
+		}
+	}
+
 	items := make([]DiffItem, 0, len(found))
 	for _, it := range found {
 		if config.IsIgnored(ignore, it.Kind, it.Name) {
@@ -350,7 +376,7 @@ func FilterItems(items []DiffItem, selectArgs, types []string) ([]DiffItem, erro
 		for _, t := range types {
 			k, ok := normalizeKind(t)
 			if !ok {
-				return nil, fmt.Errorf("unknown push type %q (want skills, rules, mcp)", t)
+				return nil, fmt.Errorf("unknown push type %q (want skills, rules, docs, mcp)", t)
 			}
 			allowed[k] = true
 		}
@@ -376,7 +402,12 @@ func FilterItems(items []DiffItem, selectArgs, types []string) ([]DiffItem, erro
 		if kindPart, namePart, hasColon := strings.Cut(sel, ":"); hasColon {
 			k, ok := normalizeKind(kindPart)
 			if !ok {
-				return nil, fmt.Errorf("unknown selector kind in %q (want skill:<name>, rule:<name>, mcp:<name>)", sel)
+				return nil, fmt.Errorf("unknown selector kind in %q (want skill:<name>, rule:<name>, doc:<path>, mcp:<name>)", sel)
+			}
+			if k == "doc" {
+				if norm, nerr := config.NormalizeDocPath(namePart); nerr == nil {
+					namePart = norm
+				}
 			}
 			for _, it := range filtered {
 				if it.Kind == k && it.Name == namePart {
@@ -384,8 +415,9 @@ func FilterItems(items []DiffItem, selectArgs, types []string) ([]DiffItem, erro
 				}
 			}
 		} else {
+			normSel := strings.ReplaceAll(sel, `\`, "/")
 			for _, it := range filtered {
-				if it.Name == sel {
+				if it.Name == sel || (it.Kind == "doc" && (it.Name == normSel || filepath.Base(it.Name) == sel)) {
 					matches = append(matches, it)
 				}
 			}
@@ -434,6 +466,11 @@ func (p Pusher) copySelectedIntoWorktree(items []DiffItem) error {
 				return err
 			}
 			if err := os.WriteFile(dst, []byte(it.Content), 0o644); err != nil {
+				return err
+			}
+		case "doc":
+			dst := filepath.Join(p.Partition.Worktree, "docs", filepath.FromSlash(it.Name))
+			if err := copyDocFile(it.DocPath, dst); err != nil {
 				return err
 			}
 		case "mcp":
@@ -488,6 +525,8 @@ func normalizeKind(s string) (string, bool) {
 		return "skill", true
 	case "rule", "rules":
 		return "rule", true
+	case "doc", "docs":
+		return "doc", true
 	case "mcp", "mcps":
 		return "mcp", true
 	default:
@@ -501,10 +540,12 @@ func kindOrder(kind string) int {
 		return 0
 	case "rule":
 		return 1
-	case "mcp":
+	case "doc":
 		return 2
-	default:
+	case "mcp":
 		return 3
+	default:
+		return 4
 	}
 }
 

@@ -287,7 +287,8 @@ func TestSelectiveUninstallAndIgnoreFlow(t *testing.T) {
 		t.Fatal("ignored mcp:fs must not be restored by pull")
 	}
 
-	// 3. `aiw ignore add rule:style` prunes dir rule AND strips block-only AGENTS.md.
+	// 3. `aiw ignore add rule:style` prunes dir rule and removes `style` from AGENTS.md
+	// (keeping Team Knowledgebase index for onboarding.md until that doc is also ignored).
 	out, _, err = execCLI(t, projDir, "", "ignore", "add", "rule:style")
 	if err != nil {
 		t.Fatalf("ignore add rule:style failed: %v\n%s", err, out)
@@ -295,8 +296,18 @@ func TestSelectiveUninstallAndIgnoreFlow(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(projDir, ".cursor", "rules", "style.mdc")); !os.IsNotExist(err) {
 		t.Fatal("ignored cursor rule should be pruned immediately")
 	}
+	agentsData, err := os.ReadFile(filepath.Join(projDir, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("AGENTS.md should remain while Team Knowledgebase doc is active: %v", err)
+	}
+	if strings.Contains(string(agentsData), "## style") || !strings.Contains(string(agentsData), "onboarding.md") {
+		t.Fatalf("AGENTS.md should drop style and keep onboarding.md:\n%s", agentsData)
+	}
+	if _, _, err := execCLI(t, projDir, "", "ignore", "add", "doc:onboarding.md"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(projDir, "AGENTS.md")); !os.IsNotExist(err) {
-		t.Fatal("block-only AGENTS.md should be stripped when only rule is ignored")
+		t.Fatal("block-only AGENTS.md should be stripped once both rules and docs are ignored")
 	}
 
 	// 4. Ignored personal local skill is hidden from status & push.
@@ -388,5 +399,113 @@ func TestPullInteractiveCliPromptChoices(t *testing.T) {
 	out, _, err = execCLI(t, projDir, "", "cli", "list")
 	if err != nil || !strings.Contains(out, "ignored") {
 		t.Fatalf("cli list should show ignored status:\n%s", out)
+	}
+}
+
+func TestKnowledgebaseDocsEndToEnd(t *testing.T) {
+	_, hubDir, projDir := setupIsolatedEnv(t)
+
+	// Add nested doc in hub and commit
+	os.MkdirAll(filepath.Join(hubDir, "docs", "api"), 0o755)
+	os.WriteFile(filepath.Join(hubDir, "docs", "api", "auth.md"), []byte("---\ndescription: Auth & JWT flow\n---\n# Auth\n"), 0o644)
+	r, err := git.PlainOpen(hubDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Add("."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Commit("add nested doc", &git.CommitOptions{
+		Author: &object.Signature{Name: "test", Email: "test@local", When: time.Now()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Init syncs docs into .ai-docs/ and creates KB indexes in Cursor, Codex, Antigravity
+	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "cursor,codex,antigravity", "--no-prompt")
+	if err != nil {
+		t.Fatalf("init failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "docs: 2 synced (.ai-docs)") {
+		t.Fatalf("expected docs synced line:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "api", "auth.md")); err != nil {
+		t.Fatalf("nested doc not synced: %v", err)
+	}
+	agents, err := os.ReadFile(filepath.Join(projDir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agents), "Auth & JWT flow") {
+		t.Fatalf("AGENTS.md missing KB index: err=%v\n%s", err, agents)
+	}
+
+	// 2. Ignore fakecli so doctor passes, verify doctor includes docs check
+	if _, _, err := execCLI(t, projDir, "", "ignore", "add", "cli:fakecli"); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = execCLI(t, projDir, "", "doctor")
+	if err != nil || !strings.Contains(out, "2 doc(s) synced at .ai-docs") {
+		t.Fatalf("doctor docs check: err=%v\n%s", err, out)
+	}
+
+	// 3. Add a local knowledgebase doc and push just that doc
+	os.MkdirAll(filepath.Join(projDir, ".ai-docs", "runbooks"), 0o755)
+	os.WriteFile(filepath.Join(projDir, ".ai-docs", "runbooks", "deploy.md"), []byte("# Deploy\n"), 0o644)
+	out, _, err = execCLI(t, projDir, "", "status")
+	if err != nil || !strings.Contains(out, "doc:runbooks/deploy.md") {
+		t.Fatalf("status should list added doc:\n%s", out)
+	}
+	out, _, err = execCLI(t, projDir, "", "push", "doc:runbooks/deploy.md")
+	if err != nil || !strings.Contains(out, "added: doc:runbooks/deploy.md") {
+		t.Fatalf("push doc failed: err=%v\n%s", err, out)
+	}
+
+	// 4. Selective uninstall + ignore of doc:api/auth.md updates both disk and indexes offline
+	out, _, err = execCLI(t, projDir, "", "uninstall", "doc:api/auth.md", "--ignore")
+	if err != nil {
+		t.Fatalf("uninstall doc --ignore failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "api", "auth.md")); !os.IsNotExist(err) {
+		t.Fatal("uninstalled doc should be deleted")
+	}
+	agentsAfter, _ := os.ReadFile(filepath.Join(projDir, "AGENTS.md"))
+	if strings.Contains(string(agentsAfter), "api/auth.md") || !strings.Contains(string(agentsAfter), "onboarding.md") {
+		t.Fatalf("AGENTS.md KB index not refreshed:\n%s", agentsAfter)
+	}
+	curIdx, _ := os.ReadFile(filepath.Join(projDir, ".cursor", "rules", "aiw-knowledgebase.mdc"))
+	if strings.Contains(string(curIdx), "api/auth.md") || !strings.Contains(string(curIdx), "onboarding.md") {
+		t.Fatalf("cursor KB index not refreshed:\n%s", curIdx)
+	}
+
+	// Subsequent pull must NOT restore ignored doc:api/auth.md
+	if _, _, err := execCLI(t, projDir, "", "pull", "--no-prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "api", "auth.md")); !os.IsNotExist(err) {
+		t.Fatal("ignored doc must not be restored on pull")
+	}
+
+	// Un-ignore and pull restores it
+	if _, _, err := execCLI(t, projDir, "", "ignore", "remove", "doc:api/auth.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := execCLI(t, projDir, "", "pull", "--no-prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "api", "auth.md")); err != nil {
+		t.Fatalf("un-ignored doc should be restored: %v", err)
+	}
+
+	// 5. Full uninstall removes managed docs while preserving user-created runbooks/deploy.md
+	if _, _, err := execCLI(t, projDir, "", "uninstall"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "onboarding.md")); !os.IsNotExist(err) {
+		t.Fatal("managed doc should be removed on full uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "runbooks", "deploy.md")); err != nil {
+		t.Fatalf("user-created local doc must survive uninstall: %v", err)
 	}
 }

@@ -15,6 +15,7 @@ type Warehouse struct {
 	Reviewers []string `yaml:"reviewers,omitempty"`
 	AutoPull  *bool    `yaml:"autoPull,omitempty"`
 	ScopeHint string   `yaml:"scopeHint,omitempty"` // project | user, advisory only
+	DocsDir   string   `yaml:"docsDir,omitempty"`   // local knowledgebase target dir (default ".ai-docs")
 }
 
 // AutoPullEnabled reports whether session-start auto-pull hooks should be injected.

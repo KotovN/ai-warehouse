@@ -166,6 +166,9 @@ func printReport(out, errOut io.Writer, r hub.Report, showMissingClis bool) {
 		fmt.Fprintln(errOut, "warning:", w)
 	}
 	fmt.Fprintln(out, "installed:", strings.Join(r.Installed, ", "))
+	if r.DocsSynced > 0 {
+		fmt.Fprintf(out, "docs: %d synced (%s)\n", r.DocsSynced, r.DocsDir)
+	}
 	if r.Pruned > 0 {
 		fmt.Fprintf(out, "pruned: %d removed hub resource(s)\n", r.Pruned)
 	}

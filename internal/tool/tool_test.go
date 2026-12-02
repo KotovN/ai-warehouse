@@ -296,4 +296,49 @@ func TestSkillInstallPrunesStaleFilesInsideSkillDir(t *testing.T) {
 	}
 }
 
+func TestKnowledgebaseIndexDirAndBlockModes(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".cursor"), 0o755)
+	os.MkdirAll(filepath.Join(root, ".codex"), 0o755)
+
+	res := Resources{
+		DocsDir: ".ai-docs",
+		Docs: []Doc{
+			{Path: "api/auth.md", Summary: "Auth & JWT"},
+			{Path: "architecture.md", Summary: "System Architecture"},
+		},
+	}
+
+	cur := adapterByID(t, root, "project", "cursor")
+	managed, err := cur.Install(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxPath := filepath.Join(root, ".cursor", "rules", KnowledgebaseRuleName+".mdc")
+	got := read(t, idxPath)
+	if !contains(got, ".ai-docs/api/auth.md") || !contains(got, "Auth & JWT") {
+		t.Fatalf("cursor kb index:\n%s", got)
+	}
+	if len(managed) != 1 || managed[0].Resource != "docs-index" {
+		t.Fatalf("managed entries: %+v", managed)
+	}
+	// ReadLocal must exclude auto-generated knowledgebase index rule.
+	local, err := cur.ReadLocal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := local.Rules[KnowledgebaseRuleName]; exists {
+		t.Fatalf("auto-generated kb rule must not appear in ReadLocal: %+v", local.Rules)
+	}
+
+	codex := adapterByID(t, root, "project", "codex")
+	if _, err := codex.Install(res); err != nil {
+		t.Fatal(err)
+	}
+	agents := read(t, filepath.Join(root, "AGENTS.md"))
+	if !contains(agents, "## Team Knowledgebase") || !contains(agents, ".ai-docs/architecture.md") {
+		t.Fatalf("codex AGENTS.md kb index missing:\n%s", agents)
+	}
+}
+
 func contains(s, sub string) bool { return strings.Contains(s, sub) }

@@ -62,8 +62,8 @@ func Run(root string, cfg config.LocalConfig, part config.Partition) []Check {
 		add("hub clone", false, "unreadable at %s: %v", part.Repo, err)
 	} else {
 		res = loaded
-		add("hub clone", true, "%d skills, %d rules, %d mcp servers at %s",
-			len(res.Skills), len(res.Rules), len(res.MCP.Servers), part.Repo)
+		add("hub clone", true, "%d skills, %d rules, %d docs, %d mcp servers at %s",
+			len(res.Skills), len(res.Rules), len(res.Docs), len(res.MCP.Servers), part.Repo)
 	}
 
 	// Per-tool health (respects cfg.Tools filter and custom specs).
@@ -104,6 +104,29 @@ func Run(root string, cfg config.LocalConfig, part config.Partition) []Check {
 				}
 			} else {
 				add(a.ID()+" hooks", true, "no agent hooks supported; run aiw pull manually")
+			}
+		}
+	}
+
+	// Knowledgebase docs health.
+	if len(res.Docs) > 0 {
+		filtered := hub.FilterResources(res, cfg.Ignore)
+		docsAbs, displayDir, derr := config.ResolveDocsDir(root, scope, res.Warehouse.DocsDir)
+		if derr != nil {
+			add("docs", false, "invalid docsDir: %v", derr)
+		} else if len(filtered.Docs) == 0 {
+			add("docs", true, "all %d hub doc(s) ignored", len(res.Docs))
+		} else {
+			missingDocs := 0
+			for _, d := range filtered.Docs {
+				if _, err := os.Stat(filepath.Join(docsAbs, filepath.FromSlash(d.Path))); os.IsNotExist(err) {
+					missingDocs++
+				}
+			}
+			if missingDocs > 0 {
+				add("docs", false, "%d/%d docs missing in %s: run aiw pull", missingDocs, len(filtered.Docs), displayDir)
+			} else {
+				add("docs", true, "%d doc(s) synced at %s", len(filtered.Docs), displayDir)
 			}
 		}
 	}

@@ -166,6 +166,9 @@ func resolveUninstallSelectors(args []string, st config.State, res tool.Resource
 	for _, r := range res.Rules {
 		knownSet["rule:"+r.Name] = true
 	}
+	for _, d := range res.Docs {
+		knownSet["doc:"+d.Path] = true
+	}
 	for name := range res.Clis.Clis {
 		knownSet["cli:"+name] = true
 	}
@@ -186,15 +189,18 @@ func resolveUninstallSelectors(args []string, st config.State, res tool.Resource
 			}
 		} else {
 			var matches []string
+			normRaw := strings.ReplaceAll(raw, `\`, "/")
 			for k := range knownSet {
-				if _, name, ok := strings.Cut(k, ":"); ok && name == raw {
-					matches = append(matches, k)
+				if kind, name, ok := strings.Cut(k, ":"); ok {
+					if name == raw || (kind == "doc" && (name == normRaw || filepath.Base(name) == raw)) {
+						matches = append(matches, k)
+					}
 				}
 			}
 			sort.Strings(matches)
 			switch len(matches) {
 			case 0:
-				return nil, fmt.Errorf("no installed resource or CLI matches %q (use kind:name, e.g. skill:%s, mcp:%s, cli:%s)", raw, raw, raw, raw)
+				return nil, fmt.Errorf("no installed resource or CLI matches %q (use kind:name, e.g. skill:%s, doc:%s, mcp:%s, cli:%s)", raw, raw, raw, raw, raw)
 			case 1:
 				norm = matches[0]
 			default:
@@ -217,11 +223,11 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 		return 0, err
 	}
 	targetSet := map[string]bool{}
-	var ruleTargets []string
+	var indexTargets []string
 	for _, t := range targets {
 		targetSet[t] = true
-		if strings.HasPrefix(t, "rule:") {
-			ruleTargets = append(ruleTargets, t)
+		if strings.HasPrefix(t, "rule:") || strings.HasPrefix(t, "doc:") {
+			indexTargets = append(indexTargets, t)
 		}
 	}
 
@@ -268,20 +274,20 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 		}
 	}
 
-	// For block-mode rules (AGENTS.md, CLAUDE.md, copilot-instructions.md),
-	// re-render the managed block without the removed/ignored rule(s).
-	if len(ruleTargets) > 0 {
+	// Refresh block-mode rules (AGENTS.md, CLAUDE.md, copilot-instructions.md)
+	// and dir-mode knowledgebase index rules when any rule or doc is removed/ignored.
+	if len(indexTargets) > 0 {
 		exclude := append([]string(nil), cfg.Ignore...)
-		exclude = append(exclude, ruleTargets...)
-		n, err := hub.ReapplyRuleBlocks(part.Repo, exclude, &st, dryRun)
+		exclude = append(exclude, indexTargets...)
+		n, err := hub.ReapplyRulesAndIndexes(root, cfg.Scope, part.Repo, exclude, &st, dryRun)
 		if err != nil {
 			return removed, err
 		}
 		if n > 0 {
 			if dryRun {
-				fmt.Fprintf(out, "would update %d managed rules block(s)\n", n)
+				fmt.Fprintf(out, "would update %d managed rules/index entry(ies)\n", n)
 			} else {
-				fmt.Fprintf(out, "updated %d managed rules block(s)\n", n)
+				fmt.Fprintf(out, "updated %d managed rules/index entry(ies)\n", n)
 			}
 			removed += n
 		}

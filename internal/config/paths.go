@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -31,6 +32,48 @@ func Home() string {
 // UserToolsDir returns the directory for user-defined custom tool specs (~/.ai-warehouse/tools).
 func UserToolsDir() string {
 	return filepath.Join(Home(), "tools")
+}
+
+// ResolveDocsDir resolves the local target directory for synced knowledgebase
+// files (docs/) given an install root, scope ("project"|"user"), and optional
+// warehouse.yaml docsDir override. Returns the absolute path on disk and a
+// clean display path for AI agent index references.
+func ResolveDocsDir(root, scope, configured string) (absDir, displayDir string, err error) {
+	trimmed := strings.TrimSpace(configured)
+	if scope == "user" {
+		if trimmed == "" {
+			return filepath.Join(Home(), "docs"), "~/.ai-warehouse/docs", nil
+		}
+		if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+			h, herr := os.UserHomeDir()
+			if herr != nil {
+				return "", "", herr
+			}
+			rel := strings.TrimPrefix(strings.ReplaceAll(trimmed, `\`, "/"), "~/")
+			cleanRel, perr := NormalizeDocPath(rel)
+			if perr != nil {
+				return "", "", fmt.Errorf("invalid docsDir %q: %w", configured, perr)
+			}
+			return filepath.Join(h, filepath.FromSlash(cleanRel)), "~/" + cleanRel, nil
+		}
+		cleanRel, perr := NormalizeDocPath(trimmed)
+		if perr != nil {
+			return "", "", fmt.Errorf("invalid docsDir %q: %w", configured, perr)
+		}
+		return filepath.Join(Home(), filepath.FromSlash(cleanRel)), "~/.ai-warehouse/" + cleanRel, nil
+	}
+
+	if trimmed == "" {
+		trimmed = ".ai-docs"
+	}
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "~") || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) {
+		return "", "", fmt.Errorf("invalid project docsDir %q: must be a relative path inside the project", configured)
+	}
+	cleanRel := path.Clean(strings.ReplaceAll(trimmed, `\`, "/"))
+	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") {
+		return "", "", fmt.Errorf("invalid project docsDir %q: cannot escape project root", configured)
+	}
+	return filepath.Join(root, filepath.FromSlash(cleanRel)), cleanRel, nil
 }
 
 // ProjectSlug derives a stable partition directory name from a project root.

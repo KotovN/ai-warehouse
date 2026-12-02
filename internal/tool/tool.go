@@ -30,14 +30,27 @@ type LocalAssets struct {
 	MCP    map[string]config.MCPServer // server name -> definition
 }
 
+// KnowledgebaseRuleName is the reserved rule filename stem used by dir-mode
+// adapters to surface an auto-generated index pointing to synced docs/.
+const KnowledgebaseRuleName = "aiw-knowledgebase"
+
 // Resources is everything the hub offers for distribution.
 type Resources struct {
 	Warehouse config.Warehouse
 	Skills    []Skill
 	Rules     []Rule
+	Docs      []Doc
+	DocsDir   string // display path to synced knowledgebase dir (e.g. ".ai-docs")
 	MCP       config.MCPFile
 	Hooks     config.HooksFile
 	Clis      config.ClisFile
+}
+
+// Doc is one shared knowledgebase file under docs/ in the hub clone.
+type Doc struct {
+	Path    string // slash-separated relative path under docs/, e.g. "api/auth.md"
+	Summary string // optional 1-line summary (first heading or frontmatter title/description)
+	SrcPath string // absolute source path inside the hub clone
 }
 
 // Skill is one skill directory in the hub clone.
@@ -140,8 +153,9 @@ func hasBlock(path string) bool {
 	return ok
 }
 
-// ReplaceRulesBlock rewrites the managed rules block in path using res.Rules.
-// If res.Rules is empty, the managed block is stripped (deleting the file if empty).
+// ReplaceRulesBlock rewrites the managed rules block in path using res.Rules
+// (and the Team Knowledgebase index if res.Docs is non-empty).
+// If both are empty, the managed block is stripped (deleting the file if empty).
 func ReplaceRulesBlock(path string, res Resources) error {
 	blk := rulesBlock(res)
 	if blk == "" {
@@ -149,6 +163,19 @@ func ReplaceRulesBlock(path string, res Resources) error {
 		return err
 	}
 	return replaceBlock(path, blk)
+}
+
+// SyncKnowledgebaseIndexFile writes or removes a dir-mode knowledgebase index rule file.
+func SyncKnowledgebaseIndexFile(path string, res Resources) error {
+	idx := KnowledgebaseIndex(res)
+	if idx == "" {
+		err := os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return writeFile(path, []byte(idx))
 }
 
 // replaceBlock inserts or replaces the managed block in a markdown file.

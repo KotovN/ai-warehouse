@@ -2,26 +2,51 @@ package config
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 )
 
+// NormalizeDocPath cleans a relative knowledgebase path to forward-slash form
+// and rejects empty or path-traversal values.
+func NormalizeDocPath(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, `\`, "/")
+	s = strings.TrimPrefix(s, "./")
+	s = strings.TrimPrefix(s, "/")
+	if s == "" {
+		return "", fmt.Errorf("empty doc path")
+	}
+	clean := path.Clean(s)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", fmt.Errorf("doc path %q escapes docs directory", raw)
+	}
+	return clean, nil
+}
+
 // NormalizeSelector validates and canonicalizes a resource selector of the form
-// "skill:<name>", "rule:<name>", "mcp:<name>", or "cli:<name>".
+// "skill:<name>", "rule:<name>", "mcp:<name>", "cli:<name>", or "doc:<relpath>".
 func NormalizeSelector(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	kindPart, namePart, ok := strings.Cut(s, ":")
 	if !ok {
-		return "", fmt.Errorf("invalid selector %q: want kind:name (e.g. skill:hello, rule:style, mcp:fs, cli:hex)", raw)
+		return "", fmt.Errorf("invalid selector %q: want kind:name (e.g. skill:hello, rule:style, mcp:fs, cli:hex, doc:architecture.md)", raw)
 	}
 	kind, valid := normalizeIgnoreKind(kindPart)
 	if !valid {
-		return "", fmt.Errorf("unknown resource kind %q in %q (want skill, rule, mcp, cli)", kindPart, raw)
+		return "", fmt.Errorf("unknown resource kind %q in %q (want skill, rule, mcp, cli, doc)", kindPart, raw)
 	}
 	name := strings.TrimSpace(namePart)
 	if name == "" {
 		return "", fmt.Errorf("missing resource name in selector %q", raw)
+	}
+	if kind == "doc" {
+		clean, err := NormalizeDocPath(name)
+		if err != nil {
+			return "", fmt.Errorf("invalid doc selector %q: %w", raw, err)
+		}
+		name = clean
 	}
 	return kind + ":" + name, nil
 }
@@ -36,6 +61,8 @@ func normalizeIgnoreKind(s string) (string, bool) {
 		return "mcp", true
 	case "cli", "clis":
 		return "cli", true
+	case "doc", "docs":
+		return "doc", true
 	default:
 		return "", false
 	}
@@ -50,7 +77,13 @@ func IsIgnored(ignore []string, kind, name string) bool {
 	if !ok {
 		return false
 	}
-	want := k + ":" + strings.TrimSpace(name)
+	cleanName := strings.TrimSpace(name)
+	if k == "doc" {
+		if n, err := NormalizeDocPath(cleanName); err == nil {
+			cleanName = n
+		}
+	}
+	want := k + ":" + cleanName
 	for _, entry := range ignore {
 		if norm, err := NormalizeSelector(entry); err == nil && norm == want {
 			return true

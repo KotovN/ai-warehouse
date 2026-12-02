@@ -255,6 +255,37 @@ func TestCliToolUninstallRoundtrip(t *testing.T) {
 	}
 }
 
+func TestDocSelectorsAndResolveDocsDir(t *testing.T) {
+	isolateHome(t)
+	got, err := NormalizeSelector(`docs:api\auth.md`)
+	if err != nil || got != "doc:api/auth.md" {
+		t.Fatalf("NormalizeSelector doc: got=%q err=%v", got, err)
+	}
+	if _, err := NormalizeSelector("doc:../secret.md"); err == nil {
+		t.Fatal("expected traversal error")
+	}
+	if !IsIgnored([]string{"doc:api/auth.md"}, "doc", `api\auth.md`) {
+		t.Fatal("IsIgnored should normalize Windows backslashes")
+	}
+
+	projRoot := t.TempDir()
+	abs, disp, err := ResolveDocsDir(projRoot, "project", "")
+	if err != nil || disp != ".ai-docs" || abs != filepath.Join(projRoot, ".ai-docs") {
+		t.Fatalf("default project docs dir: abs=%q disp=%q err=%v", abs, disp, err)
+	}
+	abs, disp, err = ResolveDocsDir(projRoot, "project", "kb/shared")
+	if err != nil || disp != "kb/shared" || abs != filepath.Join(projRoot, "kb", "shared") {
+		t.Fatalf("custom project docs dir: abs=%q disp=%q err=%v", abs, disp, err)
+	}
+	if _, _, err := ResolveDocsDir(projRoot, "project", "../escape"); err == nil {
+		t.Fatal("expected error for escaping project docsDir")
+	}
+	_, dispUser, err := ResolveDocsDir(projRoot, "user", "")
+	if err != nil || dispUser != "~/.ai-warehouse/docs" {
+		t.Fatalf("user docs dir: disp=%q err=%v", dispUser, err)
+	}
+}
+
 func TestSkillDirs(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "skills", "go-tips"), 0o755)

@@ -2,10 +2,7 @@ package cli
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 
 	"github.com/KotovN/ai-warehouse/internal/config"
@@ -80,7 +77,19 @@ func runList(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if filter == "" || filter == "docs" {
-		fmt.Fprintf(out, "%-12s hub docs: %v\n", "docs", listDocs(part.Repo))
+		_, displayDir, _ := config.ResolveDocsDir(root, cfg.Scope, res.Warehouse.DocsDir)
+		synced := hub.ListSyncedDocs(root, cfg.Scope, res.Warehouse.DocsDir)
+		ignoredDocs := 0
+		for _, d := range res.Docs {
+			if config.IsIgnored(cfg.Ignore, "doc", d.Path) {
+				ignoredDocs++
+			}
+		}
+		if ignoredDocs > 0 {
+			fmt.Fprintf(out, "%-12s docs (%s): %v (%d in hub, %d ignored)\n", "docs", displayDir, synced, len(res.Docs), ignoredDocs)
+		} else {
+			fmt.Fprintf(out, "%-12s docs (%s): %v (%d in hub)\n", "docs", displayDir, synced, len(res.Docs))
+		}
 	}
 	return nil
 }
@@ -95,17 +104,4 @@ func isToolSelected(configured []string, id string) bool {
 		}
 	}
 	return false
-}
-
-func listDocs(repoPath string) []string {
-	entries, err := os.ReadDir(filepath.Join(repoPath, "docs"))
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	sort.Strings(names)
-	return names
 }

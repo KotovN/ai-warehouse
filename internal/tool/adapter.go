@@ -87,6 +87,17 @@ func (a *SpecAdapter) Install(res Resources) ([]config.ManagedEntry, error) {
 					Resource: "rule:" + r.Name,
 				})
 			}
+			if idx := KnowledgebaseIndex(res); idx != "" {
+				dst := filepath.Join(target, KnowledgebaseRuleName+ext)
+				if err := writeFile(dst, []byte(idx)); err != nil {
+					return managed, err
+				}
+				managed = append(managed, config.ManagedEntry{
+					Path:     dst,
+					Kind:     "file",
+					Resource: "docs-index",
+				})
+			}
 		case "block":
 			if blk := rulesBlock(res); blk != "" {
 				if err := replaceBlock(target, blk); err != nil {
@@ -158,7 +169,11 @@ func (a *SpecAdapter) Inventory() (Inventory, error) {
 			if err != nil {
 				return Inventory{}, err
 			}
-			inv.Rules = rules
+			for _, name := range rules {
+				if name != KnowledgebaseRuleName {
+					inv.Rules = append(inv.Rules, name)
+				}
+			}
 		case "block":
 			if hasBlock(target) {
 				inv.Rules = []string{filepath.Base(target)}
@@ -216,6 +231,9 @@ func (a *SpecAdapter) ReadLocal() (LocalAssets, error) {
 			return assets, err
 		}
 		for _, name := range names {
+			if name == KnowledgebaseRuleName {
+				continue
+			}
 			b, err := os.ReadFile(filepath.Join(rulesDir, name+ext))
 			if err != nil {
 				return assets, err

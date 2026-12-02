@@ -59,11 +59,11 @@ func newPush() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push [items...]",
 		Short: "Share local resources to the hub repo via pull request",
-		Long:  "Share local skills, rules, and MCP servers to the hub repo via PR.\nPass specific items (e.g. skill:eli5 rule:style mcp:fs or eli5), filter with --type, or use -i to pick interactively.",
+		Long:  "Share local skills, rules, knowledgebase docs, and MCP servers to the hub repo via PR.\nPass specific items (e.g. skill:eli5 rule:style doc:api/auth.md mcp:fs), filter with --type, or use -i to pick interactively.",
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be shared without pushing")
-	cmd.Flags().StringVar(&types, "type", "", "comma-separated resource types to push (skills,rules,mcp)")
-	cmd.Flags().StringVar(&fromTool, "from", "", "scan changes only from a specific tool ID (e.g. cursor, antigravity)")
+	cmd.Flags().StringVar(&types, "type", "", "comma-separated resource types to push (skills,rules,docs,mcp)")
+	cmd.Flags().StringVar(&fromTool, "from", "", "scan changes only from a specific tool ID or 'docs'")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "interactively pick which local changes to push")
 	cmd.RunE = func(c *cobra.Command, args []string) error {
 		return runPush(c, args, pushFlags{dryRun: dryRun, types: types, fromTool: fromTool, interactive: interactive})
@@ -111,13 +111,13 @@ func newCliAdd() *cobra.Command {
 func newIgnore() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ignore",
-		Short: "Ignore specific skills, rules, MCP servers, or CLIs on this machine",
+		Short: "Ignore specific skills, rules, docs, MCP servers, or CLIs on this machine",
 	}
 	cmd.AddCommand(
 		&cobra.Command{Use: "list", Short: "List currently ignored resources", RunE: runIgnoreList},
 		&cobra.Command{
 			Use:   "add <item...>",
-			Short: "Ignore resource(s) (skill:<n>, rule:<n>, mcp:<n>, cli:<n>) and prune locally",
+			Short: "Ignore resource(s) (skill:<n>, rule:<n>, doc:<path>, mcp:<n>, cli:<n>) and prune locally",
 			Args:  cobra.MinimumNArgs(1),
 			RunE:  runIgnoreAdd,
 		},
@@ -152,7 +152,7 @@ func newUninstall() *cobra.Command {
 	var dryRun, addIgnore, autoYes bool
 	cmd := &cobra.Command{
 		Use:   "uninstall [items...]",
-		Short: "Remove all or specific aiw-managed resources (skill:<n>, rule:<n>, mcp:<n>, cli:<n>)",
+		Short: "Remove all or specific aiw-managed resources (skill:<n>, rule:<n>, doc:<path>, mcp:<n>, cli:<n>)",
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed without writing")
 	cmd.Flags().BoolVar(&addIgnore, "ignore", false, "also add uninstalled item(s) to the ignore list so pull won't restore them")

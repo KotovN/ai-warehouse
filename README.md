@@ -1,6 +1,6 @@
 # ai-warehouse
 
-**Make every team's AI setup shared and self-updating.** One git repo holds the team's skills, rules, MCP servers, CLI tools, custom IDE definitions, and hooks; `aiw` (`aiwarehouse`) distributes them into every member's AI tools and syncs local improvements back via pull requests.
+**Make every team's AI setup shared and self-updating.** One git repo holds the team's skills, rules, knowledgebase docs, MCP servers, CLI tools, custom IDE definitions, and hooks; `aiw` (`aiwarehouse`) distributes them into every member's AI tools and syncs local improvements back via pull requests.
 
 ## Quick start
 
@@ -11,14 +11,14 @@ go install github.com/KotovN/ai-warehouse/cmd/aiwarehouse@latest   # or download
 **Admin:** create a git repo, add resources, push:
 
 ```text
-warehouse.yaml            # team config: name, reviewers, autoPull
+warehouse.yaml            # team config: name, reviewers, autoPull, docsDir
 skills/<name>/SKILL.md    # agent skills
 rules/*.md                # team conventions
+docs/**                   # shared knowledgebase docs (synced to .ai-docs/ by default)
 mcp/mcp.yaml              # shared MCP servers
-clis/clis.yaml            # team CLI tools (check, url, per-OS install commands)
+clis/clis.yaml            # team CLI tools (check, url, per-OS install/uninstall commands)
 tools/<id>.yaml           # optional custom IDE/tool specs (or preset overrides)
 hooks/hooks.yaml          # lifecycle hooks
-docs/                     # shared docs
 ```
 
 Example `mcp/mcp.yaml`:
@@ -96,21 +96,32 @@ project:
     key: mcpServers
 ```
 
+## Shared Knowledgebase (`docs/`)
+
+Any files placed under `docs/` in the hub repo (including nested subdirectories like `docs/api/auth.md` or `docs/runbooks/deploy.md`) are synced once into `.ai-docs/` (project scope; customizable via `docsDir` in `warehouse.yaml`) or `~/.ai-warehouse/docs/` (user scope).
+
+To make every AI tool aware of the knowledgebase without bloating prompt context, `aiw` automatically maintains a compact **Team Knowledgebase** index (file paths + 1-line summaries from YAML frontmatter `description`/`title` or first `# Heading`) inside each tool's managed rules (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, or `aiw-knowledgebase.mdc`/`.md`).
+
+Knowledgebase docs support the full lifecycle:
+- `aiw push doc:api/auth.md` or `aiw push --type docs` to share local additions/edits via PR
+- `aiw ignore add doc:onboarding.md` to skip and prune specific docs locally
+- `aiw uninstall doc:api/auth.md --ignore` to remove and ignore a doc (automatically updating the index)
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `aiw init <repo-url>` | Attach a hub repo, clone, install, inject hooks. `--scope project\|user`, `--tools <ids>`, `--force`, `--no-prompt`, `--yes` |
-| `aiw pull` | Hub → local tools (prunes deleted/ignored assets; interactively prompts `[i]nstall / [s]kip / [g] ignore` for missing CLIs in a TTY). `--dry-run`, `--quiet`/`-q`, `--no-prompt`, `--install-clis`, `--yes`/`-y` |
-| `aiw push [items...]` | Share local skills, rules, or MCP servers → branch `aiw/<user>` → PR. Supports `skill:<name>`, `rule:<name>`, `mcp:<name>`, `--type`, `--from`, `-i`/`--interactive`, `--dry-run` |
+| `aiw pull` | Hub → local tools & `.ai-docs/` (prunes deleted/ignored assets; interactively prompts `[i]nstall / [s]kip / [g] ignore` for missing CLIs in a TTY). `--dry-run`, `--quiet`/`-q`, `--no-prompt`, `--install-clis`, `--yes`/`-y` |
+| `aiw push [items...]` | Share local skills, rules, docs, or MCP servers → branch `aiw/<user>` → PR. Supports `skill:<n>`, `rule:<n>`, `doc:<path>`, `mcp:<n>`, `--type`, `--from`, `-i`/`--interactive`, `--dry-run` |
 | `aiw cli list` | Show registered team CLIs, presence/ignored status, OS install command, and URL |
 | `aiw cli install [name...]` | Install missing (or specific) CLIs (`[i]nstall / [s]kip / [g] ignore`, `--yes`, `--dry-run`) |
 | `aiw cli add <name>` | Register a CLI (`--check`, `--install*`, `--uninstall*`, `--url`) and share via PR |
-| `aiw ignore add\|remove\|list` | Ignore specific `skill:<n>`, `rule:<n>`, `mcp:<n>`, or `cli:<n>` on this machine (immediately prunes ignored local managed entries) |
+| `aiw ignore add\|remove\|list` | Ignore specific `skill:<n>`, `rule:<n>`, `doc:<path>`, `mcp:<n>`, or `cli:<n>` on this machine (immediately prunes ignored local managed entries) |
 | `aiw list [type]` | Inventory across active tools; `type` = `skills`, `rules`, `mcp`, `hooks`, `clis`, `docs` |
 | `aiw status` | Hub, scope, ignored list, last pull, doctor summary, and concrete to-share items |
-| `aiw doctor` | Diagnostics with fix hints (skips ignored CLIs); `--json` for CI; exit 1 on failure |
-| `aiw uninstall [items...]` | Remove all managed resources, or concrete `skill:<n>`, `rule:<n>`, `mcp:<n>`, `cli:<n>` items (`--ignore`, `--yes`, `--dry-run`) |
+| `aiw doctor` | Diagnostics with fix hints (checks synced docs and skips ignored CLIs); `--json` for CI; exit 1 on failure |
+| `aiw uninstall [items...]` | Remove all managed resources, or concrete `skill:<n>`, `rule:<n>`, `doc:<path>`, `mcp:<n>`, `cli:<n>` items (`--ignore`, `--yes`, `--dry-run`) |
 
 Push flow: selected changes are committed to `aiw/<username>` and force-pushed, updating your open PR instead of opening duplicates. On non-API hosts (GitLab, etc.) the branch is pushed cleanly and you open the PR by hand. **Secrets never go into the hub** — `env` and `headers` are automatically stripped when sharing local MCP servers.
 

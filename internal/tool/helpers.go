@@ -39,14 +39,39 @@ func isAiwPullCommand(cmd string) bool {
 	return base == "aiw" || base == "aiwarehouse" || strings.HasSuffix(base, ".test")
 }
 
-// rulesBlock joins all hub rules into one markdown block for tools that take a block.
+// rulesBlock joins all hub rules (plus the Team Knowledgebase index when docs
+// are synced) into one markdown block for tools that take a single rules block.
 func rulesBlock(res Resources) string {
+	var parts []string
+	for _, r := range res.Rules {
+		parts = append(parts, "## "+r.Name+"\n\n"+strings.TrimRight(r.Content, "\r\n"))
+	}
+	if idx := KnowledgebaseIndex(res); idx != "" {
+		parts = append(parts, strings.TrimRight(idx, "\r\n"))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// KnowledgebaseIndex builds a compact markdown index pointing AI agents to the
+// synced knowledgebase files on disk without dumping full file contents into context.
+func KnowledgebaseIndex(res Resources) string {
+	if len(res.Docs) == 0 {
+		return ""
+	}
+	dir := strings.TrimSpace(res.DocsDir)
+	if dir == "" {
+		dir = ".ai-docs"
+	}
+	dir = strings.TrimRight(dir, "/")
 	var b strings.Builder
-	for i, r := range res.Rules {
-		if i > 0 {
-			b.WriteString("\n\n")
+	b.WriteString("## Team Knowledgebase\n\n")
+	b.WriteString("Shared reference docs are synced to `" + dir + "/`. Read relevant files on demand:\n")
+	for _, d := range res.Docs {
+		b.WriteString("- `" + dir + "/" + d.Path + "`")
+		if d.Summary != "" {
+			b.WriteString(" — " + d.Summary)
 		}
-		b.WriteString("## " + r.Name + "\n\n" + r.Content)
+		b.WriteString("\n")
 	}
 	return b.String()
 }

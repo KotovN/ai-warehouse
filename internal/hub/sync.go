@@ -30,6 +30,8 @@ type Syncer struct {
 type Report struct {
 	Installed   []string
 	Skipped     []string
+	DocsSynced  int
+	DocsDir     string
 	Pruned      int
 	MissingClis []string
 	CliDetails  []CliStatus
@@ -59,6 +61,14 @@ func (s Syncer) Pull(dryRun bool) (Report, error) {
 	if scope == "" {
 		scope = "project"
 	}
+	_, displayDocsDir, err := config.ResolveDocsDir(s.Root, scope, rawRes.Warehouse.DocsDir)
+	if err != nil {
+		return report, err
+	}
+	res.DocsDir = displayDocsDir
+	report.DocsDir = displayDocsDir
+	report.DocsSynced = len(res.Docs)
+
 	adapters, err := tool.LoadAdapters(s.Root, scope, tool.DefaultExtraDirs(s.RepoPath)...)
 	if err != nil {
 		return report, err
@@ -119,6 +129,26 @@ func (s Syncer) Pull(dryRun bool) (Report, error) {
 		st.Managed[a.ID()] = managed
 		report.Installed = append(report.Installed, a.ID())
 	}
+
+	// Sync shared knowledgebase docs/ into the single local docs directory.
+	docManaged, docPruned, docWarns, err := SyncDocs(s.Root, scope, res, st.Managed["docs"], dryRun)
+	if err != nil {
+		if len(docManaged) > 0 && !dryRun {
+			st.Managed["docs"] = mergeManaged(st.Managed["docs"], docManaged)
+			_ = config.SaveState(s.statePath(), st)
+		}
+		return report, err
+	}
+	report.Pruned += docPruned
+	report.Warnings = append(report.Warnings, docWarns...)
+	if !dryRun {
+		if len(docManaged) == 0 {
+			delete(st.Managed, "docs")
+		} else {
+			st.Managed["docs"] = docManaged
+		}
+	}
+
 	if dryRun {
 		return report, nil
 	}
@@ -149,6 +179,12 @@ func FilterResources(res tool.Resources, ignore []string) tool.Resources {
 			out.Rules = append(out.Rules, r)
 		}
 	}
+	out.Docs = nil
+	for _, d := range res.Docs {
+		if !config.IsIgnored(ignore, "doc", d.Path) {
+			out.Docs = append(out.Docs, d)
+		}
+	}
 	if len(res.MCP.Servers) > 0 {
 		servers := make(map[string]config.MCPServer, len(res.MCP.Servers))
 		for name, s := range res.MCP.Servers {
@@ -164,31 +200,62 @@ func FilterResources(res tool.Resources, ignore []string) tool.Resources {
 // ReapplyRuleBlocks updates or strips any managed markdown rule blocks recorded
 // in st using the cached hub repo's rules after excluding excludeRules.
 func ReapplyRuleBlocks(repoPath string, excludeRules []string, st *config.State, dryRun bool) (int, error) {
+	return ReapplyRulesAndIndexes("", "project", repoPath, excludeRules, st, dryRun)
+}
+
+// ReapplyRulesAndIndexes refreshes both block-mode rules (AGENTS.md, CLAUDE.md,
+// copilot-instructions.md) and dir-mode knowledgebase index files (aiw-knowledgebase.*)
+// after rules or docs are uninstalled or ignored offline.
+func ReapplyRulesAndIndexes(root, scope, repoPath string, exclude []string, st *config.State, dryRun bool) (int, error) {
 	rawRes, err := BuildResources(repoPath)
 	if err != nil {
 		return 0, err
 	}
-	filtered := FilterResources(rawRes, excludeRules)
+	if scope == "" {
+		scope = "project"
+	}
+	if root != "" {
+		if _, displayDir, derr := config.ResolveDocsDir(root, scope, rawRes.Warehouse.DocsDir); derr == nil {
+			rawRes.DocsDir = displayDir
+		}
+	}
+	filtered := FilterResources(rawRes, exclude)
+	hasBlockContent := len(filtered.Rules) > 0 || len(filtered.Docs) > 0
 	updated := 0
 	seenPaths := map[string]bool{}
 	for id, entries := range st.Managed {
 		var kept []config.ManagedEntry
 		for _, e := range entries {
-			if e.Kind != "block" {
-				kept = append(kept, e)
-				continue
-			}
-			if _, statErr := os.Stat(e.Path); os.IsNotExist(statErr) {
-				continue
-			}
-			updated++
-			if !dryRun && !seenPaths[e.Path] {
-				seenPaths[e.Path] = true
-				if err := tool.ReplaceRulesBlock(e.Path, filtered); err != nil {
-					return updated, err
+			switch {
+			case e.Kind == "block":
+				if _, statErr := os.Stat(e.Path); os.IsNotExist(statErr) {
+					continue
 				}
-			}
-			if len(filtered.Rules) > 0 {
+				updated++
+				if !dryRun && !seenPaths[e.Path] {
+					seenPaths[e.Path] = true
+					if err := tool.ReplaceRulesBlock(e.Path, filtered); err != nil {
+						return updated, err
+					}
+				}
+				if hasBlockContent {
+					kept = append(kept, e)
+				}
+			case e.Resource == "docs-index":
+				if _, statErr := os.Stat(e.Path); os.IsNotExist(statErr) {
+					continue
+				}
+				updated++
+				if !dryRun && !seenPaths[e.Path] {
+					seenPaths[e.Path] = true
+					if err := tool.SyncKnowledgebaseIndexFile(e.Path, filtered); err != nil {
+						return updated, err
+					}
+				}
+				if len(filtered.Docs) > 0 {
+					kept = append(kept, e)
+				}
+			default:
 				kept = append(kept, e)
 			}
 		}
@@ -312,6 +379,12 @@ func BuildResources(repoPath string) (tool.Resources, error) {
 		return res, fmt.Errorf("read rules: %w", err)
 	}
 	sort.Slice(res.Rules, func(i, j int) bool { return res.Rules[i].Name < res.Rules[j].Name })
+
+	docs, err := LoadDocs(repoPath)
+	if err != nil {
+		return res, err
+	}
+	res.Docs = docs
 
 	if m, err := config.LoadMCP(repoPath); err == nil {
 		res.MCP = m

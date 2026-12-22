@@ -18,8 +18,8 @@ func runInit(cmd *cobra.Command, args []string, scope, tools string, force, noPr
 	if len(args) == 0 {
 		return errors.New("usage: aiw init <repo-url>")
 	}
-	if scope != "project" && scope != "user" {
-		return fmt.Errorf("invalid scope %q: want project|user", scope)
+	if scope != "user" && scope != "project" {
+		return fmt.Errorf("invalid scope %q: want user|project", scope)
 	}
 	root, err := initRoot(scope)
 	if err != nil {

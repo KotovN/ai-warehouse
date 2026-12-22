@@ -10,3 +10,8 @@ project:
     path: .vscode/mcp.json
     format: json-standard
     key: servers
+user:
+  mcp:
+    path: ~/.vscode/mcp.json
+    format: json-standard
+    key: servers

@@ -14,7 +14,7 @@ go install github.com/KotovN/ai-warehouse/cmd/aiwarehouse@latest   # or download
 warehouse.yaml            # team config: name, reviewers, autoPull, docsDir
 skills/<name>/SKILL.md    # agent skills
 rules/*.md                # team conventions
-docs/**                   # shared knowledgebase docs (synced to .ai-docs/ by default)
+docs/**                   # shared knowledgebase docs (synced to ~/.ai-warehouse/docs/ by default, or .ai-docs/ with --project)
 mcp/mcp.yaml              # shared MCP servers
 clis/clis.yaml            # team CLI tools (check, url, per-OS install/uninstall commands)
 tools/<id>.yaml           # optional custom IDE/tool specs (or preset overrides)
@@ -53,14 +53,15 @@ clis:
     uninstall: mix archive.uninstall hex --force
 ```
 
-**Members:** in any project directory:
+**Members:** attach the warehouse once for your whole machine (user-wide by default), or pass `--project` (`-p`) inside a specific repository:
 
 ```bash
-aiw init https://github.com/your-org/your-repo            # attach existing repo
-aiw init https://github.com/your-org/your-repo --scope user --tools cursor,antigravity
+aiw init https://github.com/your-org/your-repo                          # user-wide sync (default)
+aiw init https://github.com/your-org/your-repo --tools cursor,antigravity
+aiw init https://github.com/your-org/your-repo --project                # repo-specific sync only
 ```
 
-This clones the hub into `~/.ai-warehouse/projects/<slug>/team-repo` (business repos stay clean), installs skills/rules/MCP into the tools you chose, prunes resources deleted from the hub on subsequent pulls, and injects a session-start hook (`aiw pull --quiet`) when supported and `autoPull` is enabled.
+This clones the hub into `~/.ai-warehouse/projects/<slug>/team-repo` (business repos stay clean), installs skills/rules/docs/MCP into the tools you chose, prunes resources deleted from the hub on subsequent pulls, and injects a session-start hook (`aiw pull --quiet`) when supported and `autoPull` is enabled. If a directory has a `--project` install, commands inside that repo target the repo-specific config; everywhere else falls back to your user-wide install.
 
 ## Supported tools (declarative `ToolSpec`)
 
@@ -98,7 +99,7 @@ project:
 
 ## Shared Knowledgebase (`docs/`)
 
-Any files placed under `docs/` in the hub repo (including nested subdirectories like `docs/api/auth.md` or `docs/runbooks/deploy.md`) are synced once into `.ai-docs/` (project scope; customizable via `docsDir` in `warehouse.yaml`) or `~/.ai-warehouse/docs/` (user scope).
+Any files placed under `docs/` in the hub repo (including nested subdirectories like `docs/api/auth.md` or `docs/runbooks/deploy.md`) are synced once into `~/.ai-warehouse/docs/` (default user scope) or `.ai-docs/` (when initialized with `--project`; customizable via `docsDir` in `warehouse.yaml`).
 
 To make every AI tool aware of the knowledgebase without bloating prompt context, `aiw` automatically maintains a compact **Team Knowledgebase** index (file paths + 1-line summaries from YAML frontmatter `description`/`title` or first `# Heading`) inside each tool's managed rules (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, or `aiw-knowledgebase.mdc`/`.md`).
 
@@ -111,8 +112,8 @@ Knowledgebase docs support the full lifecycle:
 
 | Command | What it does |
 |---|---|
-| `aiw init <repo-url>` | Attach a hub repo, clone, install, inject hooks. `--scope project\|user`, `--tools <ids>`, `--force`, `--no-prompt`, `--yes` |
-| `aiw pull` | Hub → local tools & `.ai-docs/` (prunes deleted/ignored assets; interactively prompts `[i]nstall / [s]kip / [g] ignore` for missing CLIs in a TTY). `--dry-run`, `--quiet`/`-q`, `--no-prompt`, `--install-clis`, `--yes`/`-y` |
+| `aiw init <repo-url>` | Attach a hub repo, clone, install, inject hooks (user-wide by default). `--project`/`-p` (or `--scope user\|project`), `--tools <ids>`, `--force`, `--no-prompt`, `--yes` |
+| `aiw pull` | Hub → AI tools & synced `docs/` (prunes deleted/ignored assets; interactively prompts `[i]nstall / [s]kip / [g] ignore` for missing CLIs in a TTY). `--dry-run`, `--quiet`/`-q`, `--no-prompt`, `--install-clis`, `--yes`/`-y` |
 | `aiw push [items...]` | Share local skills, rules, docs, or MCP servers → branch `aiw/<user>` → PR. Supports `skill:<n>`, `rule:<n>`, `doc:<path>`, `mcp:<n>`, `--type`, `--from`, `-i`/`--interactive`, `--dry-run` |
 | `aiw cli list` | Show registered team CLIs, presence/ignored status, OS install command, and URL |
 | `aiw cli install [name...]` | Install missing (or specific) CLIs (`[i]nstall / [s]kip / [g] ignore`, `--yes`, `--dry-run`) |

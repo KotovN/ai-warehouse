@@ -54,7 +54,7 @@ func runStatus(cmd *cobra.Command) error {
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "hub:       %s\n", cfg.Repo)
-	fmt.Fprintf(out, "scope:     %s (%s)\n", or(cfg.Scope, "project"), root)
+	fmt.Fprintf(out, "scope:     %s (%s)\n", or(cfg.Scope, "user"), root)
 	fmt.Fprintf(out, "tools:     %v\n", orAuto(cfg.Tools))
 	if len(cfg.Ignore) > 0 {
 		fmt.Fprintf(out, "ignored:   %v\n", cfg.Ignore)

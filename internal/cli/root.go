@@ -1,6 +1,10 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+)
 
 // New builds the aiw command tree.
 func New() *cobra.Command {
@@ -26,14 +30,21 @@ func New() *cobra.Command {
 
 func newInit() *cobra.Command {
 	var scope, tools string
-	var force, noPrompt, autoYes bool
-	cmd := &cobra.Command{Use: "init [repo-url]", Short: "Attach a hub repo and set up local tools"}
-	cmd.Flags().StringVar(&scope, "scope", "project", "install scope: project|user")
+	var projectOnly, force, noPrompt, autoYes bool
+	cmd := &cobra.Command{Use: "init [repo-url]", Short: "Attach a hub repo and set up AI tools (user-wide by default)"}
+	cmd.Flags().StringVar(&scope, "scope", "user", "install scope: user|project")
+	cmd.Flags().BoolVarP(&projectOnly, "project", "p", false, "sync into current repository only (shorthand for --scope project)")
 	cmd.Flags().StringVar(&tools, "tools", "", "comma-separated AI tools (e.g. cursor,codex,vscode,opencode,claude,antigravity)")
 	cmd.Flags().BoolVar(&force, "force", false, "re-clone the hub repo even if already cloned")
 	cmd.Flags().BoolVar(&noPrompt, "no-prompt", false, "do not prompt to install missing CLIs")
 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "automatically install missing CLIs without prompting")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if projectOnly {
+			if cmd.Flags().Changed("scope") && scope != "project" {
+				return fmt.Errorf("cannot combine --project with --scope %s", scope)
+			}
+			scope = "project"
+		}
 		return runInit(cmd, args, scope, tools, force, noPrompt, autoYes)
 	}
 	return cmd

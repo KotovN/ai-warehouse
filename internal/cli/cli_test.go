@@ -79,8 +79,8 @@ func execCLI(t *testing.T, cwd, stdin string, args ...string) (string, string, e
 func TestEndToEndProjectFlow(t *testing.T) {
 	_, hubDir, projDir := setupIsolatedEnv(t)
 
-	// 1. init with explicit tools (including antigravity!)
-	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "cursor,antigravity")
+	// 1. init with --project and explicit tools (including antigravity!)
+	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--project", "--tools", "cursor,antigravity")
 	if err != nil {
 		t.Fatalf("init failed: %v\n%s", err, out)
 	}
@@ -163,17 +163,31 @@ func TestEndToEndProjectFlow(t *testing.T) {
 	}
 }
 
-func TestUserScopeWorksFromOtherDirectory(t *testing.T) {
+func TestUserScopeIsDefaultAndWorksFromOtherDirectory(t *testing.T) {
 	home, hubDir, projDir := setupIsolatedEnv(t)
 
-	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--scope", "user", "--tools", "antigravity")
-	if err != nil {
-		t.Fatalf("user-scope init failed: %v\n%s", err, out)
+	// Conflicting flags are rejected.
+	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "--project", "--scope", "user"); err == nil {
+		t.Fatal("expected error combining --project with --scope user")
 	}
-	// Installed under ~/.gemini/config/skills/hello/SKILL.md
+
+	// Default `aiw init` (no --scope or --project flag) installs user-wide.
+	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "antigravity,vscode", "--no-prompt")
+	if err != nil {
+		t.Fatalf("default user-scope init failed: %v\n%s", err, out)
+	}
+	// Installed under ~/.gemini/config/skills/hello/SKILL.md and ~/.ai-warehouse/docs/onboarding.md
 	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "skills", "hello", "SKILL.md")); err != nil {
 		t.Fatalf("antigravity user-scope skill missing: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(home, ".ai-warehouse", "docs", "onboarding.md")); err != nil {
+		t.Fatalf("user-scope knowledgebase doc missing: %v", err)
+	}
+	// VS Code user preset must not pollute ~/.github/copilot-instructions.md.
+	if _, err := os.Stat(filepath.Join(home, ".github")); !os.IsNotExist(err) {
+		t.Fatal("vscode user scope should not create ~/.github")
+	}
+
 	// Running status and pull from an unrelated project directory must find the user partition!
 	otherDir := t.TempDir()
 	out, _, err = execCLI(t, otherDir, "", "status")
@@ -199,7 +213,7 @@ func TestInitRejectsUnknownTool(t *testing.T) {
 func TestCliInstallInteractivePushAndCliAdd(t *testing.T) {
 	_, hubDir, projDir := setupIsolatedEnv(t)
 
-	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "cursor"); err != nil {
+	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "-p", "--tools", "cursor"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -245,7 +259,7 @@ func TestCliInstallInteractivePushAndCliAdd(t *testing.T) {
 func TestSelectiveUninstallAndIgnoreFlow(t *testing.T) {
 	_, hubDir, projDir := setupIsolatedEnv(t)
 
-	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "cursor,codex,antigravity"); err != nil {
+	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "--project", "--tools", "cursor,codex,antigravity"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -359,7 +373,7 @@ func TestSelectiveUninstallAndIgnoreFlow(t *testing.T) {
 
 func TestPullInteractiveCliPromptChoices(t *testing.T) {
 	_, hubDir, projDir := setupIsolatedEnv(t)
-	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "cursor", "--no-prompt"); err != nil {
+	if _, _, err := execCLI(t, projDir, "", "init", hubDir, "--project", "--tools", "cursor", "--no-prompt"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -425,8 +439,8 @@ func TestKnowledgebaseDocsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Init syncs docs into .ai-docs/ and creates KB indexes in Cursor, Codex, Antigravity
-	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--tools", "cursor,codex,antigravity", "--no-prompt")
+	// 1. Init (--project) syncs docs into .ai-docs/ and creates KB indexes in Cursor, Codex, Antigravity
+	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--project", "--tools", "cursor,codex,antigravity", "--no-prompt")
 	if err != nil {
 		t.Fatalf("init failed: %v\n%s", err, out)
 	}

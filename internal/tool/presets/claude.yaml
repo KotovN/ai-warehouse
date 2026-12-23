@@ -1,4 +1,7 @@
 id: claude
+agentEnv:
+  - CLAUDECODE
+  - CLAUDE_CODE
 detect:
   - .claude
   - ~/.claude

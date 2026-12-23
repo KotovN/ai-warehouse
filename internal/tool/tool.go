@@ -36,14 +36,15 @@ const KnowledgebaseRuleName = "aiw-knowledgebase"
 
 // Resources is everything the hub offers for distribution.
 type Resources struct {
-	Warehouse config.Warehouse
-	Skills    []Skill
-	Rules     []Rule
-	Docs      []Doc
-	DocsDir   string // display path to synced knowledgebase dir (e.g. ".ai-docs")
-	MCP       config.MCPFile
-	Hooks     config.HooksFile
-	Clis      config.ClisFile
+	Warehouse           config.Warehouse
+	Skills              []Skill
+	IncludeBuiltinSkill bool // when true, auto-install embedded ai-warehouse skill into skill-capable tools
+	Rules               []Rule
+	Docs                []Doc
+	DocsDir             string // display path to synced knowledgebase dir (e.g. ".ai-docs")
+	MCP                 config.MCPFile
+	Hooks               config.HooksFile
+	Clis                config.ClisFile
 }
 
 // Doc is one shared knowledgebase file under docs/ in the hub clone.

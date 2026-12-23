@@ -21,10 +21,11 @@ var builtinPresets embed.FS
 // teams and users can override or add new tools via <hub>/tools/*.yaml or
 // ~/.ai-warehouse/tools/*.yaml without changing Go code.
 type ToolSpec struct {
-	ID      string      `yaml:"id"`
-	Detect  []string    `yaml:"detect"`
-	Project ScopePaths  `yaml:"project"`
-	User    *ScopePaths `yaml:"user,omitempty"`
+	ID       string      `yaml:"id"`
+	AgentEnv []string    `yaml:"agentEnv,omitempty"`
+	Detect   []string    `yaml:"detect"`
+	Project  ScopePaths  `yaml:"project"`
+	User     *ScopePaths `yaml:"user,omitempty"`
 }
 
 // ScopePaths maps each resource type to its destination path and format.
@@ -214,4 +215,28 @@ func ValidIDs(adapters []Adapter) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// AgentEnvVars collects the deduplicated, sorted list of agent environment
+// variable names declared across built-in presets and any custom ToolSpecs in
+// extraDirs. If a custom directory cannot be parsed, built-in preset vars are
+// still returned so environment detection never crashes.
+func AgentEnvVars(extraDirs ...string) []string {
+	specs, err := LoadSpecs(extraDirs...)
+	if err != nil {
+		specs, _ = LoadSpecs()
+	}
+	seen := map[string]bool{}
+	var vars []string
+	for _, s := range specs {
+		for _, raw := range s.AgentEnv {
+			v := strings.TrimSpace(raw)
+			if v != "" && !seen[v] {
+				seen[v] = true
+				vars = append(vars, v)
+			}
+		}
+	}
+	sort.Strings(vars)
+	return vars
 }

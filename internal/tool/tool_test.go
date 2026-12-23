@@ -279,6 +279,28 @@ project:
 	if _, err := os.Stat(filepath.Join(root, ".windsurf", "skills", "go-tips", "SKILL.md")); err != nil {
 		t.Fatalf("windsurf skill missing: %v", err)
 	}
+
+	// When IncludeBuiltinSkill is enabled, custom YAML tools also get the built-in ai-warehouse skill automatically.
+	resWithBuiltin := fixtureResources(t)
+	resWithBuiltin.IncludeBuiltinSkill = true
+	managed, err := ws.Install(resWithBuiltin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtinDir := filepath.Join(root, ".windsurf", "skills", BuiltinSkillName)
+	if !IsUnmodifiedBuiltinSkill(builtinDir) {
+		t.Fatalf("expected unmodified built-in skill in custom tool at %s", builtinDir)
+	}
+	foundManaged := false
+	for _, m := range managed {
+		if m.Resource == "skill:"+BuiltinSkillName {
+			foundManaged = true
+			break
+		}
+	}
+	if !foundManaged {
+		t.Fatalf("expected skill:%s in managed entries, got %+v", BuiltinSkillName, managed)
+	}
 }
 
 func TestSkillInstallPrunesStaleFilesInsideSkillDir(t *testing.T) {

@@ -14,6 +14,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type syncJSONOutput struct {
+	Action      string        `json:"action"`
+	DryRun      bool          `json:"dryRun"`
+	Repo        string        `json:"repo"`
+	Scope       string        `json:"scope"`
+	Root        string        `json:"root"`
+	Installed   []string      `json:"installed"`
+	Skipped     []string      `json:"skipped"`
+	DocsSynced  int           `json:"docsSynced"`
+	DocsDir     string        `json:"docsDir,omitempty"`
+	Pruned      int           `json:"pruned"`
+	MissingClis []cliJSONItem `json:"missingClis"`
+	Warnings    []string      `json:"warnings"`
+	Hints       []string      `json:"hints"`
+}
+
 func runInit(cmd *cobra.Command, args []string, scope, tools string, force, noPrompt, autoYes bool) error {
 	if len(args) == 0 {
 		return errors.New("usage: aiw init <repo-url>")
@@ -30,8 +46,8 @@ func runInit(cmd *cobra.Command, args []string, scope, tools string, force, noPr
 		return err
 	}
 
-	// Preserve existing machine-local settings (like Ignore/Username) when re-initializing.
 	prevCfg, _ := config.Load(part.Config)
+	asJSON := isJSON(cmd)
 
 	repoURL := strings.TrimSpace(args[0])
 	needClone := false
@@ -50,7 +66,9 @@ func runInit(cmd *cobra.Command, args []string, scope, tools string, force, noPr
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(cmd.OutOrStdout(), "Cloning", repoURL, "->", part.Repo)
+		if !asJSON {
+			fmt.Fprintln(cmd.OutOrStdout(), "Cloning", repoURL, "->", part.Repo)
+		}
 		if err := repo.Clone(part.Repo); err != nil {
 			return fmt.Errorf("clone: %w", err)
 		}
@@ -88,10 +106,22 @@ func runInit(cmd *cobra.Command, args []string, scope, tools string, force, noPr
 		return err
 	}
 	missing := missingNonIgnoredClis(report.CliDetails)
-	shouldPrompt := !noPrompt && len(missing) > 0 && (autoYes || isInteractiveStdin(cmd))
+	shouldPrompt := !noPrompt && len(missing) > 0 && (autoYes || canPrompt(cmd, false))
+	if asJSON {
+		if autoYes && !noPrompt && len(missing) > 0 {
+			if _, _, err := executeCliInstallBatch(cmd, part, &cfg, missing, false, true); err != nil {
+				return err
+			}
+			// Refresh missing CLI status after --yes installation.
+			res, _ := hub.BuildResources(part.Repo)
+			report.CliDetails = hub.InspectClisWithIgnore(res.Clis, currentGOOS(), cfg.Ignore)
+			missing = missingNonIgnoredClis(report.CliDetails)
+		}
+		return writeJSONOut(cmd, buildSyncJSON("init", false, cfg.Repo, scope, root, report, missing))
+	}
 	printReport(cmd.OutOrStdout(), cmd.ErrOrStderr(), report, !shouldPrompt)
 	if shouldPrompt {
-		if err := promptAndInstallClis(cmd, part, &cfg, missing, false, autoYes); err != nil {
+		if _, _, err := promptAndInstallClis(cmd, part, &cfg, missing, false, autoYes); err != nil {
 			return err
 		}
 	}
@@ -135,8 +165,21 @@ func runPull(cmd *cobra.Command, dryRun, quiet, installClis, noPrompt, autoYes b
 	if err != nil {
 		return err
 	}
+	asJSON := isJSON(cmd)
 	missing := missingNonIgnoredClis(report.CliDetails)
-	shouldPrompt := !dryRun && !quiet && !noPrompt && len(missing) > 0 && (installClis || autoYes || isInteractiveStdin(cmd))
+	if asJSON {
+		if !dryRun && !noPrompt && autoYes && len(missing) > 0 {
+			if _, _, err := executeCliInstallBatch(cmd, part, &cfg, missing, false, true); err != nil {
+				return err
+			}
+			res, _ := hub.BuildResources(part.Repo)
+			report.CliDetails = hub.InspectClisWithIgnore(res.Clis, currentGOOS(), cfg.Ignore)
+			missing = missingNonIgnoredClis(report.CliDetails)
+		}
+		return writeJSONOut(cmd, buildSyncJSON("pull", dryRun, cfg.Repo, or(cfg.Scope, "user"), root, report, missing))
+	}
+
+	shouldPrompt := !dryRun && !quiet && !noPrompt && len(missing) > 0 && (autoYes || canPrompt(cmd, installClis))
 	if !quiet {
 		if dryRun {
 			fmt.Fprintln(cmd.OutOrStdout(), "dry run — no changes written")
@@ -144,11 +187,37 @@ func runPull(cmd *cobra.Command, dryRun, quiet, installClis, noPrompt, autoYes b
 		printReport(cmd.OutOrStdout(), cmd.ErrOrStderr(), report, !shouldPrompt)
 	}
 	if shouldPrompt {
-		if err := promptAndInstallClis(cmd, part, &cfg, missing, false, autoYes); err != nil {
+		if _, _, err := promptAndInstallClis(cmd, part, &cfg, missing, false, autoYes); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func buildSyncJSON(action string, dryRun bool, repo, scope, root string, r hub.Report, missing []hub.CliStatus) syncJSONOutput {
+	missingItems := make([]cliJSONItem, 0, len(missing))
+	for _, c := range missing {
+		missingItems = append(missingItems, toCliJSONItem(c))
+	}
+	var hints []string
+	if len(missingItems) > 0 {
+		hints = append(hints, "Run 'aiw cli install --yes' to install missing CLIs or 'aiw ignore add cli:<name>' to ignore them.")
+	}
+	return syncJSONOutput{
+		Action:      action,
+		DryRun:      dryRun,
+		Repo:        repo,
+		Scope:       scope,
+		Root:        root,
+		Installed:   nonNilSlice(r.Installed),
+		Skipped:     nonNilSlice(r.Skipped),
+		DocsSynced:  r.DocsSynced,
+		DocsDir:     r.DocsDir,
+		Pruned:      r.Pruned,
+		MissingClis: missingItems,
+		Warnings:    nonNilSlice(r.Warnings),
+		Hints:       nonNilSlice(hints),
+	}
 }
 
 func missingNonIgnoredClis(details []hub.CliStatus) []hub.CliStatus {

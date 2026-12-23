@@ -1,4 +1,6 @@
 id: opencode
+agentEnv:
+  - OPENCODE_AGENT
 detect:
   - .opencode
   - ~/.config/opencode

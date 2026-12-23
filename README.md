@@ -82,6 +82,8 @@ Drop a YAML spec into `<hub-repo>/tools/<id>.yaml` (shared with the whole team) 
 
 ```yaml
 id: windsurf
+agentEnv:
+  - WINDSURF_AGENT       # optional env var(s) that trigger non-interactive agent mode
 detect:
   - .windsurf
   - ~/.codeium/windsurf
@@ -96,6 +98,18 @@ project:
     format: json-standard # json-standard | json-opencode | toml
     key: mcpServers
 ```
+
+Any tool spec that declares a `skills` directory automatically receives the built-in `ai-warehouse` skill on `aiw init` / `aiw pull` as well — no extra configuration required.
+
+## Agent-Native Usage
+
+`aiw` is designed to be operated directly by AI coding agents as well as humans:
+
+1. **Auto-installed `ai-warehouse` skill:** Every `aiw init` and `aiw pull` automatically installs a built-in `ai-warehouse` skill (`SKILL.md`) into every active tool that supports skills (Cursor, Codex, OpenCode, Claude Code, Antigravity, and any custom `tools/<id>.yaml` IDE). Your agent immediately knows what `aiw` does and how to run `pull`, `status`, `list`, `push`, `cli`, `ignore`, `doctor`, and `uninstall` on your behalf.
+   - Unmodified built-in skill files are automatically excluded from `aiw status` and `aiw push`.
+   - Teams can override it by committing their own `skills/ai-warehouse/SKILL.md` in the hub repo, or opt out locally via `aiw ignore add skill:ai-warehouse`.
+2. **Global `--json` output across all commands:** Pass `--json` to any command (`aiw status --json`, `aiw pull --json`, `aiw list --json`, `aiw push --dry-run --json`, `aiw cli list --json`, `aiw doctor --json`, etc.) for structured machine-readable output with actionable `hints`.
+3. **Zero-hang non-interactive safety:** Pass `--non-interactive` (implied by `--json`), or run inside recognized agent/CI environments (`CLAUDECODE`, `CURSOR_AGENT`, `CODEX_SANDBOX`, `ANTIGRAVITY_AGENT`, `OPENCODE_AGENT`, `AIDER`, `CI`, `GITHUB_ACTIONS`, `AIW_NON_INTERACTIVE`, plus any `agentEnv` declared in custom `tools/<id>.yaml` specs), and `aiw` will never block waiting for `stdin` prompts.
 
 ## Shared Knowledgebase (`docs/`)
 
@@ -121,14 +135,22 @@ Knowledgebase docs support the full lifecycle:
 | `aiw ignore add\|remove\|list` | Ignore specific `skill:<n>`, `rule:<n>`, `doc:<path>`, `mcp:<n>`, or `cli:<n>` on this machine (immediately prunes ignored local managed entries) |
 | `aiw list [type]` | Inventory across active tools; `type` = `skills`, `rules`, `mcp`, `hooks`, `clis`, `docs` |
 | `aiw status` | Hub, scope, ignored list, last pull, doctor summary, and concrete to-share items |
-| `aiw doctor` | Diagnostics with fix hints (checks synced docs and skips ignored CLIs); `--json` for CI; exit 1 on failure |
+| `aiw doctor` | Diagnostics with fix hints (checks synced docs and skips ignored CLIs); exit 1 on failure |
 | `aiw uninstall [items...]` | Remove all managed resources, or concrete `skill:<n>`, `rule:<n>`, `doc:<path>`, `mcp:<n>`, `cli:<n>` items (`--ignore`, `--yes`, `--dry-run`) |
+
+Global flags available on every command: `--json` (structured JSON output; implies `--non-interactive`) and `--non-interactive` (never prompt on `stdin`).
 
 Push flow: selected changes are committed to `aiw/<username>` and force-pushed, updating your open PR instead of opening duplicates. On non-API hosts (GitLab, etc.) the branch is pushed cleanly and you open the PR by hand. **Secrets never go into the hub** — `env` and `headers` are automatically stripped when sharing local MCP servers.
 
 ## How state is tracked
 
 Everything `aiw` writes is recorded as JSON in `~/.ai-warehouse/projects/<slug>/state.json` (`managed` entries: files, markdown blocks, MCP keys, hook entries). Both `pull` (when hub items are deleted) and `uninstall` revert only those managed entries while preserving user-created content.
+
+## Roadmap / TODO
+
+- [ ] **Secret-safe MCP environment templates:** Support `requiredEnv` placeholders in `mcp/mcp.yaml` resolved from a local untracked `~/.ai-warehouse/secrets.env`, with `aiw doctor` reporting missing tokens.
+- [ ] **`aiw diff` & local-edit conflict protection on `pull`:** Preview incoming hub changes vs. local tool files and warn/protect before overwriting unpushed local edits during `aiw pull`.
+- [ ] **`aiw validate` hub linter & secret scanner:** Validate `warehouse.yaml`, `mcp.yaml`, `clis.yaml`, `tools/*.yaml`, and `SKILL.md` frontmatter, and block accidental credential leaks in CI and pre-push checks.
 
 ## Development
 

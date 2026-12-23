@@ -3,7 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
-	"os"
+	"io"
 	"runtime"
 	"strings"
 
@@ -27,17 +27,37 @@ type cliAddOpts struct {
 	dryRun           bool
 }
 
-// isInteractiveStdin reports whether cmd's input stream is an interactive terminal.
-func isInteractiveStdin(cmd *cobra.Command) bool {
-	f, ok := cmd.InOrStdin().(*os.File)
-	if !ok {
-		return false
+type cliJSONItem struct {
+	Name      string `json:"name"`
+	Status    string `json:"status"` // ok | missing | ignored
+	Installed bool   `json:"installed"`
+	Ignored   bool   `json:"ignored"`
+	Check     string `json:"check,omitempty"`
+	Install   string `json:"install,omitempty"`
+	Uninstall string `json:"uninstall,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+func currentGOOS() string { return runtime.GOOS }
+
+func toCliJSONItem(c hub.CliStatus) cliJSONItem {
+	status := "ok"
+	switch {
+	case c.Ignored:
+		status = "ignored"
+	case !c.Installed:
+		status = "missing"
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
+	return cliJSONItem{
+		Name:      c.Name,
+		Status:    status,
+		Installed: c.Installed,
+		Ignored:   c.Ignored,
+		Check:     c.Check,
+		Install:   c.InstallCmd,
+		Uninstall: c.UninstallCmd,
+		URL:       c.URL,
 	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
 func runCliList(cmd *cobra.Command, _ []string) error {
@@ -50,6 +70,13 @@ func runCliList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	items := hub.InspectClisWithIgnore(res.Clis, runtime.GOOS, cfg.Ignore)
+	if isJSON(cmd) {
+		jsonItems := make([]cliJSONItem, 0, len(items))
+		for _, c := range items {
+			jsonItems = append(jsonItems, toCliJSONItem(c))
+		}
+		return writeJSONOut(cmd, map[string]any{"clis": jsonItems})
+	}
 	if len(items) == 0 {
 		fmt.Fprintln(cmd.OutOrStdout(), "no CLIs registered in clis/clis.yaml")
 		return nil
@@ -105,18 +132,70 @@ func runCliInstall(cmd *cobra.Command, args []string, dryRun, autoYes bool) erro
 			}
 		}
 	}
+	asJSON := isJSON(cmd)
 	if len(targets) == 0 {
+		if asJSON {
+			return writeJSONOut(cmd, map[string]any{
+				"dryRun":    dryRun,
+				"installed": []string{},
+				"skipped":   []string{},
+				"hints":     []string{},
+			})
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), "all required CLIs are already installed")
 		return nil
 	}
-	return promptAndInstallClis(cmd, part, &cfg, targets, dryRun, autoYes)
+	if !dryRun && !autoYes && !canPrompt(cmd, false) {
+		return fmt.Errorf("non-interactive mode: refusing to prompt for CLI installation; re-run with --yes to confirm or --dry-run to preview")
+	}
+
+	var installed, skipped []string
+	if asJSON {
+		installed, skipped, err = executeCliInstallBatch(cmd, part, &cfg, targets, dryRun, autoYes)
+		if err != nil {
+			return err
+		}
+		planned := make([]cliJSONItem, 0, len(targets))
+		for _, t := range targets {
+			planned = append(planned, toCliJSONItem(t))
+		}
+		return writeJSONOut(cmd, map[string]any{
+			"dryRun":    dryRun,
+			"targets":   planned,
+			"installed": nonNilSlice(installed),
+			"skipped":   nonNilSlice(skipped),
+			"hints":     []string{},
+		})
+	}
+	_, _, err = promptAndInstallClis(cmd, part, &cfg, targets, dryRun, autoYes)
+	return err
+}
+
+// executeCliInstallBatch runs non-interactive (--yes or --dry-run) CLI installs
+// while keeping stdout clean when --json is active.
+func executeCliInstallBatch(cmd *cobra.Command, _ config.Partition, _ *config.LocalConfig, targets []hub.CliStatus, dryRun, autoYes bool) (installed, skipped []string, err error) {
+	for _, c := range targets {
+		if dryRun || !autoYes || c.InstallCmd == "" {
+			skipped = append(skipped, c.Name)
+			continue
+		}
+		if err := hub.InstallCli(c, cmd.ErrOrStderr(), cmd.ErrOrStderr()); err != nil {
+			return installed, skipped, err
+		}
+		installed = append(installed, c.Name)
+	}
+	return installed, skipped, nil
 }
 
 // promptAndInstallClis walks through missing CLIs offering [i]nstall, [s]kip,
 // or [g] ignore (persisting cli:<name> to config.yaml's ignore list).
-func promptAndInstallClis(cmd *cobra.Command, part config.Partition, cfg *config.LocalConfig, targets []hub.CliStatus, dryRun, autoYes bool) error {
+func promptAndInstallClis(cmd *cobra.Command, part config.Partition, cfg *config.LocalConfig, targets []hub.CliStatus, dryRun, autoYes bool) (installed, skipped []string, err error) {
 	reader := bufio.NewReader(cmd.InOrStdin())
 	out := cmd.OutOrStdout()
+	var procOut io.Writer = out
+	if isJSON(cmd) {
+		procOut = cmd.ErrOrStderr()
+	}
 	for _, c := range targets {
 		if dryRun {
 			if c.InstallCmd == "" {
@@ -128,6 +207,7 @@ func promptAndInstallClis(cmd *cobra.Command, part config.Partition, cfg *config
 			} else {
 				fmt.Fprintf(out, "[dry-run] %s: %s\n", c.Name, c.InstallCmd)
 			}
+			skipped = append(skipped, c.Name)
 			continue
 		}
 
@@ -141,6 +221,7 @@ func promptAndInstallClis(cmd *cobra.Command, part config.Partition, cfg *config
 				} else {
 					fmt.Fprintf(out, "%s: no install command configured for %s\n", c.Name, runtime.GOOS)
 				}
+				skipped = append(skipped, c.Name)
 				continue
 			}
 		} else {
@@ -180,9 +261,10 @@ func promptAndInstallClis(cmd *cobra.Command, part config.Partition, cfg *config
 		switch action {
 		case "install":
 			fmt.Fprintf(out, "Installing %s: %s\n", c.Name, c.InstallCmd)
-			if err := hub.InstallCli(c, out, cmd.ErrOrStderr()); err != nil {
-				return err
+			if err := hub.InstallCli(c, procOut, cmd.ErrOrStderr()); err != nil {
+				return installed, skipped, err
 			}
+			installed = append(installed, c.Name)
 			if c.Check != "" && !hub.VerifyCli(c.Check) {
 				fmt.Fprintf(out, "installed %s (if '%s' is not found yet, open a new terminal to refresh PATH)\n", c.Name, c.Check)
 			} else {
@@ -191,18 +273,20 @@ func promptAndInstallClis(cmd *cobra.Command, part config.Partition, cfg *config
 		case "ignore":
 			updated, _, err := config.AddIgnore(cfg.Ignore, "cli:"+c.Name)
 			if err != nil {
-				return err
+				return installed, skipped, err
 			}
 			cfg.Ignore = updated
 			if err := config.Save(part.Config, *cfg); err != nil {
-				return err
+				return installed, skipped, err
 			}
+			skipped = append(skipped, c.Name)
 			fmt.Fprintf(out, "ignored cli:%s (won't ask again; run 'aiw ignore remove cli:%s' to restore)\n", c.Name, c.Name)
 		default:
+			skipped = append(skipped, c.Name)
 			fmt.Fprintf(out, "skipped %s\n", c.Name)
 		}
 	}
-	return nil
+	return installed, skipped, nil
 }
 
 func buildCliInstall(def, win, darwin, linux string) config.CliInstall {

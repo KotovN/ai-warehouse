@@ -52,7 +52,11 @@ func (a *SpecAdapter) Install(res Resources) ([]config.ManagedEntry, error) {
 
 	if p.Skills != "" {
 		skillsDir := a.resolve(p.Skills)
+		hasBuiltin := false
 		for _, sk := range res.Skills {
+			if sk.Name == BuiltinSkillName {
+				hasBuiltin = true
+			}
 			dst := filepath.Join(skillsDir, sk.Name)
 			if err := config.RemoveAll(dst); err != nil {
 				return managed, err
@@ -64,6 +68,20 @@ func (a *SpecAdapter) Install(res Resources) ([]config.ManagedEntry, error) {
 				Path:     dst,
 				Kind:     "file",
 				Resource: "skill:" + sk.Name,
+			})
+		}
+		if res.IncludeBuiltinSkill && !hasBuiltin {
+			dst := filepath.Join(skillsDir, BuiltinSkillName)
+			if err := config.RemoveAll(dst); err != nil {
+				return managed, err
+			}
+			if _, err := InstallBuiltinSkill(skillsDir); err != nil {
+				return managed, err
+			}
+			managed = append(managed, config.ManagedEntry{
+				Path:     dst,
+				Kind:     "file",
+				Resource: "skill:" + BuiltinSkillName,
 			})
 		}
 	}

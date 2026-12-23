@@ -290,6 +290,9 @@ func DiffLocalWithIgnore(root, scope, clonePath, fromTool string, ignore []strin
 			dir := local.Skills[name]
 			key := "skill:" + name
 			if hdir, ok := hubSkills[name]; !ok {
+				if name == tool.BuiltinSkillName && tool.IsUnmodifiedBuiltinSkill(dir) {
+					continue
+				}
 				if _, exists := found[key]; !exists {
 					found[key] = DiffItem{Kind: "skill", Name: name, Status: "added", Source: a.ID(), SkillDir: dir}
 				}

@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,7 +23,7 @@ type uninstallFlags struct {
 }
 
 // runUninstall removes all aiw-managed resources when no args are given, or
-// specific skill:<n>, rule:<n>, mcp:<n>, cli:<n> items when args are provided.
+// specific skill:<n>, rule:<n>, doc:<path>, mcp:<n>, cli:<n> items when args are provided.
 func runUninstall(cmd *cobra.Command, args []string, flags uninstallFlags) error {
 	part, root, cfg, err := activeInstall()
 	if err != nil {
@@ -42,8 +43,16 @@ func runUninstallAll(cmd *cobra.Command, part config.Partition, root string, dry
 	if err != nil {
 		return err
 	}
+	asJSON := isJSON(cmd)
 	out := cmd.OutOrStdout()
 	if len(st.Managed) == 0 {
+		if asJSON {
+			return writeJSONOut(cmd, map[string]any{
+				"dryRun":  dryRun,
+				"removed": 0,
+				"hints":   []string{},
+			})
+		}
 		fmt.Fprintln(out, "nothing managed to remove")
 		return nil
 	}
@@ -64,19 +73,30 @@ func runUninstallAll(cmd *cobra.Command, part config.Partition, root string, dry
 		for _, e := range st.Managed[id] {
 			done, err := tool.UndoManaged(e, dryRun)
 			if err != nil {
-				fmt.Fprintf(out, "%s%s (%s): %v\n", prefix, e.Path, e.Kind, err)
+				if !asJSON {
+					fmt.Fprintf(out, "%s%s (%s): %v\n", prefix, e.Path, e.Kind, err)
+				}
 				remaining[id] = append(remaining[id], e)
 				hadErr = err
 				continue
 			}
 			if done {
-				fmt.Fprintf(out, "%s%s (%s, %s)\n", prefix, e.Path, e.Kind, id)
+				if !asJSON {
+					fmt.Fprintf(out, "%s%s (%s, %s)\n", prefix, e.Path, e.Kind, id)
+				}
 				removed++
 				removedPaths = append(removedPaths, e.Path)
 			}
 		}
 	}
 	if dryRun {
+		if asJSON {
+			return writeJSONOut(cmd, map[string]any{
+				"dryRun":  true,
+				"removed": removed,
+				"hints":   []string{},
+			})
+		}
 		fmt.Fprintf(out, "dry run — nothing changed (%d managed entries)\n", removed)
 		return nil
 	}
@@ -88,7 +108,21 @@ func runUninstallAll(cmd *cobra.Command, part config.Partition, root string, dry
 	if err := config.SaveState(part.State, st); err != nil {
 		return err
 	}
-	pruneEmptyParents(root, removedPaths, out)
+	logOut := io.Writer(out)
+	if asJSON {
+		logOut = io.Discard
+	}
+	pruneEmptyParents(root, removedPaths, logOut)
+	if asJSON {
+		if hadErr != nil {
+			return hadErr
+		}
+		return writeJSONOut(cmd, map[string]any{
+			"dryRun":  false,
+			"removed": removed,
+			"hints":   []string{"Run 'aiw pull' to re-sync resources."},
+		})
+	}
 	fmt.Fprintf(out, "removed %d managed entries; run aiw pull to re-sync\n", removed)
 	return hadErr
 }
@@ -115,6 +149,7 @@ func runUninstallSelected(cmd *cobra.Command, part config.Partition, root string
 		}
 	}
 
+	asJSON := isJSON(cmd)
 	out := cmd.OutOrStdout()
 	totalRemoved := 0
 	if len(managedTargets) > 0 {
@@ -131,30 +166,48 @@ func runUninstallSelected(cmd *cobra.Command, part config.Partition, root string
 		}
 	}
 
+	var addedIgnore []string
 	if flags.addIgnore {
 		if flags.dryRun {
-			fmt.Fprintln(out, "would add to ignore:", strings.Join(canonical, ", "))
+			addedIgnore = canonical
+			if !asJSON {
+				fmt.Fprintln(out, "would add to ignore:", strings.Join(canonical, ", "))
+			}
 		} else {
 			updated, added, err := config.AddIgnore(cfg.Ignore, canonical...)
 			if err != nil {
 				return err
 			}
 			cfg.Ignore = updated
+			addedIgnore = added
 			if err := config.Save(part.Config, cfg); err != nil {
 				return err
 			}
-			if len(added) > 0 {
+			if !asJSON && len(added) > 0 {
 				fmt.Fprintln(out, "added to ignore:", strings.Join(added, ", "))
 			}
 		}
-	} else if !flags.dryRun && totalRemoved > 0 {
+	} else if !flags.dryRun && totalRemoved > 0 && !asJSON {
 		fmt.Fprintf(out, "removed %d managed entry(ies) (note: next 'aiw pull' will restore them unless you pass --ignore)\n", totalRemoved)
+	}
+
+	if asJSON {
+		var hints []string
+		if !flags.addIgnore && totalRemoved > 0 {
+			hints = append(hints, "Pass --ignore (or run 'aiw ignore add <item>') if you do not want future 'aiw pull' runs to restore removed items.")
+		}
+		return writeJSONOut(cmd, map[string]any{
+			"dryRun":        flags.dryRun,
+			"targets":       nonNilSlice(canonical),
+			"removed":       totalRemoved,
+			"addedToIgnore": nonNilSlice(addedIgnore),
+			"hints":         nonNilSlice(hints),
+		})
 	}
 	return nil
 }
 
 func resolveUninstallSelectors(args []string, st config.State, res tool.Resources) ([]string, error) {
-	// Collect all known canonical selectors from state + hub clis for bare-name resolution.
 	knownSet := map[string]bool{}
 	for _, entries := range st.Managed {
 		for _, e := range entries {
@@ -216,7 +269,7 @@ func resolveUninstallSelectors(args []string, st config.State, res tool.Resource
 }
 
 // uninstallManagedTargets removes only managed entries matching canonical
-// selectors (skill:<n>, rule:<n>, mcp:<n>) and re-renders block rules if needed.
+// selectors (skill:<n>, rule:<n>, doc:<path>, mcp:<n>) and re-renders block rules if needed.
 func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root string, cfg config.LocalConfig, targets []string, dryRun bool) (int, error) {
 	st, err := config.LoadState(part.State)
 	if err != nil {
@@ -231,7 +284,12 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 		}
 	}
 
+	asJSON := isJSON(cmd)
 	out := cmd.OutOrStdout()
+	logOut := io.Writer(out)
+	if asJSON {
+		logOut = io.Discard
+	}
 	prefix := ""
 	if dryRun {
 		prefix = "would remove "
@@ -254,13 +312,13 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 			}
 			done, err := tool.UndoManaged(e, dryRun)
 			if err != nil {
-				fmt.Fprintf(out, "%s%s (%s): %v\n", prefix, e.Path, e.Kind, err)
+				fmt.Fprintf(logOut, "%s%s (%s): %v\n", prefix, e.Path, e.Kind, err)
 				kept = append(kept, e)
 				hadErr = err
 				continue
 			}
 			if done {
-				fmt.Fprintf(out, "%s%s (%s, %s)\n", prefix, e.Path, e.CanonicalResource(), id)
+				fmt.Fprintf(logOut, "%s%s (%s, %s)\n", prefix, e.Path, e.CanonicalResource(), id)
 				removed++
 				removedPaths = append(removedPaths, e.Path)
 			}
@@ -274,8 +332,6 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 		}
 	}
 
-	// Refresh block-mode rules (AGENTS.md, CLAUDE.md, copilot-instructions.md)
-	// and dir-mode knowledgebase index rules when any rule or doc is removed/ignored.
 	if len(indexTargets) > 0 {
 		exclude := append([]string(nil), cfg.Ignore...)
 		exclude = append(exclude, indexTargets...)
@@ -285,9 +341,9 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 		}
 		if n > 0 {
 			if dryRun {
-				fmt.Fprintf(out, "would update %d managed rules/index entry(ies)\n", n)
+				fmt.Fprintf(logOut, "would update %d managed rules/index entry(ies)\n", n)
 			} else {
-				fmt.Fprintf(out, "updated %d managed rules/index entry(ies)\n", n)
+				fmt.Fprintf(logOut, "updated %d managed rules/index entry(ies)\n", n)
 			}
 			removed += n
 		}
@@ -302,7 +358,7 @@ func uninstallManagedTargets(cmd *cobra.Command, part config.Partition, root str
 	if err := config.SaveState(part.State, st); err != nil {
 		return removed, err
 	}
-	pruneEmptyParents(root, removedPaths, out)
+	pruneEmptyParents(root, removedPaths, logOut)
 	return removed, hadErr
 }
 
@@ -312,26 +368,36 @@ func uninstallCliTargets(cmd *cobra.Command, clis config.ClisFile, ignore []stri
 	for _, c := range all {
 		byName[c.Name] = c
 	}
+	asJSON := isJSON(cmd)
 	reader := bufio.NewReader(cmd.InOrStdin())
 	out := cmd.OutOrStdout()
+	logOut := io.Writer(out)
+	procOut := io.Writer(out)
+	if asJSON {
+		logOut = io.Discard
+		procOut = cmd.ErrOrStderr()
+	}
 	for _, name := range names {
 		c, ok := byName[name]
 		if !ok {
 			if flags.addIgnore {
-				fmt.Fprintf(out, "cli:%s not found in clis/clis.yaml (will still add to ignore)\n", name)
+				fmt.Fprintf(logOut, "cli:%s not found in clis/clis.yaml (will still add to ignore)\n", name)
 				continue
 			}
 			return fmt.Errorf("unknown CLI %q in clis/clis.yaml", name)
 		}
 		if c.UninstallCmd == "" {
-			fmt.Fprintf(out, "%s: no uninstall command configured for %s in clis/clis.yaml\n", c.Name, runtime.GOOS)
+			fmt.Fprintf(logOut, "%s: no uninstall command configured for %s in clis/clis.yaml\n", c.Name, runtime.GOOS)
 			continue
 		}
 		if flags.dryRun {
-			fmt.Fprintf(out, "[dry-run] uninstall %s: %s\n", c.Name, c.UninstallCmd)
+			fmt.Fprintf(logOut, "[dry-run] uninstall %s: %s\n", c.Name, c.UninstallCmd)
 			continue
 		}
 		if !flags.autoYes {
+			if !canPrompt(cmd, false) {
+				return fmt.Errorf("non-interactive mode: refusing to prompt for CLI uninstall; re-run with --yes to confirm or --dry-run to preview")
+			}
 			fmt.Fprintf(out, "Uninstall %s by running: %s\nProceed? [y/N]: ", c.Name, c.UninstallCmd)
 			line, _ := reader.ReadString('\n')
 			ans := strings.ToLower(strings.TrimSpace(line))
@@ -340,18 +406,18 @@ func uninstallCliTargets(cmd *cobra.Command, clis config.ClisFile, ignore []stri
 				continue
 			}
 		}
-		fmt.Fprintf(out, "Uninstalling %s: %s\n", c.Name, c.UninstallCmd)
-		if err := hub.UninstallCli(c, out, cmd.ErrOrStderr()); err != nil {
+		fmt.Fprintf(logOut, "Uninstalling %s: %s\n", c.Name, c.UninstallCmd)
+		if err := hub.UninstallCli(c, procOut, cmd.ErrOrStderr()); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "uninstalled %s\n", c.Name)
+		fmt.Fprintf(logOut, "uninstalled %s\n", c.Name)
 	}
 	return nil
 }
 
 // pruneEmptyParents removes empty directories created under root for removed managed files,
 // stopping before root itself so user/project root directories are never touched.
-func pruneEmptyParents(root string, paths []string, out interface{ Write([]byte) (int, error) }) {
+func pruneEmptyParents(root string, paths []string, out io.Writer) {
 	cleanRoot := filepath.Clean(root)
 	seen := map[string]bool{}
 	var dirs []string
@@ -364,7 +430,6 @@ func pruneEmptyParents(root string, paths []string, out interface{ Write([]byte)
 			dirs = append(dirs, dir)
 		}
 	}
-	// Deepest directories first so child removal enables parent removal.
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 	for _, d := range dirs {
 		if os.Remove(d) == nil {

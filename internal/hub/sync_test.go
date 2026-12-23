@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/KotovN/ai-warehouse/internal/config"
+	"github.com/KotovN/ai-warehouse/internal/tool"
 )
 
 func isolateHome(t *testing.T) {
@@ -182,5 +183,70 @@ func TestSyncerPullRespectsIgnoreAndPrunes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(projRoot, "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatal("block-only AGENTS.md should be stripped when all rules ignored")
+	}
+}
+
+func TestBuiltinSkillAutoInstallFutureCustomToolIgnoreAndOverride(t *testing.T) {
+	isolateHome(t)
+	projRoot := t.TempDir()
+	part := config.PartitionFor(projRoot)
+	if err := part.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	repo := fixtureRepo(t)
+
+	// Add a brand-new IDE via <hub>/tools/windsurf.yaml to verify future IDEs receive ai-warehouse skill too.
+	os.MkdirAll(filepath.Join(repo, "tools"), 0o755)
+	windsurfYAML := "id: windsurf\ndetect:\n  - .windsurf\nproject:\n  skills: .windsurf/skills\n"
+	if err := os.WriteFile(filepath.Join(repo, "tools", "windsurf.yaml"), []byte(windsurfYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := Syncer{Root: projRoot, Scope: "project", RepoPath: repo, Partition: part, Tools: []string{"cursor", "windsurf", "vscode"}}
+	if _, err := s.Pull(false); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{
+		filepath.Join(projRoot, ".cursor", "skills", tool.BuiltinSkillName),
+		filepath.Join(projRoot, ".windsurf", "skills", tool.BuiltinSkillName),
+	} {
+		if !tool.IsUnmodifiedBuiltinSkill(dir) {
+			t.Fatalf("expected built-in skill installed at %s", dir)
+		}
+	}
+
+	// DiffLocalWithIgnore must NOT report unmodified built-in skill as a user addition.
+	items, err := DiffLocalWithIgnore(projRoot, "project", repo, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "skill" && it.Name == tool.BuiltinSkillName {
+			t.Fatalf("unmodified built-in skill must not appear in local diff: %+v", it)
+		}
+	}
+
+	// Ignoring skill:ai-warehouse prunes it from all tools.
+	s.Ignore = []string{"skill:" + tool.BuiltinSkillName}
+	if _, err := s.Pull(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(projRoot, ".windsurf", "skills", tool.BuiltinSkillName)); !os.IsNotExist(err) {
+		t.Fatal("ignored built-in skill should be pruned from custom tool")
+	}
+
+	// Un-ignoring and committing a custom skills/ai-warehouse/SKILL.md in the hub overrides the built-in one.
+	s.Ignore = nil
+	customDir := filepath.Join(repo, "skills", tool.BuiltinSkillName)
+	os.MkdirAll(customDir, 0o755)
+	customContent := "# Team Custom AI Warehouse Skill\n"
+	os.WriteFile(filepath.Join(customDir, "SKILL.md"), []byte(customContent), 0o644)
+	if _, err := s.Pull(false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(projRoot, ".windsurf", "skills", tool.BuiltinSkillName, "SKILL.md"))
+	if err != nil || string(got) != customContent {
+		t.Fatalf("expected hub override content, got err=%v content=%q", err, got)
 	}
 }

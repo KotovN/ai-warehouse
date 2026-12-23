@@ -22,6 +22,28 @@ type pushFlags struct {
 	interactive bool
 }
 
+type diffJSONItem struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Source string `json:"source,omitempty"`
+}
+
+type pushJSONOutput struct {
+	DryRun           bool           `json:"dryRun"`
+	NothingToShare   bool           `json:"nothingToShare"`
+	Added            []string       `json:"added"`
+	Edited           []string       `json:"edited"`
+	Items            []diffJSONItem `json:"items"`
+	Branch           string         `json:"branch,omitempty"`
+	PRURL            string         `json:"prUrl,omitempty"`
+	ReusedPR         bool           `json:"reusedPr"`
+	ManualPRRequired bool           `json:"manualPrRequired"`
+	Warnings         []string       `json:"warnings"`
+	Hints            []string       `json:"hints"`
+}
+
 // username derives a push identity: config.yaml, git config, env, then "unknown".
 func username(cfg config.LocalConfig) string {
 	if s := strings.TrimSpace(cfg.Username); s != "" {
@@ -59,6 +81,9 @@ func runPush(cmd *cobra.Command, args []string, flags pushFlags) error {
 	typeList := splitCSV(flags.types)
 
 	if flags.interactive && len(selected) == 0 {
+		if isNonInteractiveForced(cmd) {
+			return fmt.Errorf("cannot use --interactive (-i) in non-interactive or --json mode; pass explicit item selectors instead (e.g. aiw push skill:<name>)")
+		}
 		picked, cancelled, err := promptSelectItems(cmd, root, cfg.Scope, part.Repo, flags.fromTool, typeList, cfg.Ignore)
 		if err != nil {
 			return err
@@ -137,13 +162,55 @@ func promptSelectItems(cmd *cobra.Command, root, scope, clonePath, fromTool stri
 }
 
 func handlePushResult(cmd *cobra.Command, report hub.PushReport, err error, dryRun bool) error {
+	asJSON := isJSON(cmd)
+	manualPR := errors.Is(err, provider.ErrNotIntegrated) && report.Branch != ""
+
+	if asJSON {
+		if err != nil && !manualPR {
+			if report.PRURL != "" {
+				return fmt.Errorf("pull request opened (%s) but: %w", report.PRURL, err)
+			}
+			if report.Branch != "" {
+				return fmt.Errorf("pushed branch %s but: %w", report.Branch, err)
+			}
+			return err
+		}
+		items := make([]diffJSONItem, 0, len(report.Items))
+		for _, it := range report.Items {
+			items = append(items, diffJSONItem{
+				ID:     it.ID(),
+				Kind:   it.Kind,
+				Name:   it.Name,
+				Status: it.Status,
+				Source: it.Source,
+			})
+		}
+		var hints []string
+		if manualPR {
+			hints = append(hints, fmt.Sprintf("Branch %s was pushed; open the pull request on your git host.", report.Branch))
+		}
+		return writeJSONOut(cmd, pushJSONOutput{
+			DryRun:           dryRun,
+			NothingToShare:   len(report.Added) == 0 && len(report.Edited) == 0,
+			Added:            nonNilSlice(report.Added),
+			Edited:           nonNilSlice(report.Edited),
+			Items:            items,
+			Branch:           report.Branch,
+			PRURL:            report.PRURL,
+			ReusedPR:         report.ReusedPR,
+			ManualPRRequired: manualPR,
+			Warnings:         nonNilSlice(report.Warnings),
+			Hints:            nonNilSlice(hints),
+		})
+	}
+
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
 	for _, w := range report.Warnings {
 		fmt.Fprintln(errOut, "warning:", w)
 	}
 	if err != nil {
-		if errors.Is(err, provider.ErrNotIntegrated) && report.Branch != "" {
+		if manualPR {
 			printPushSummary(out, report)
 			fmt.Fprintln(out, "pushed branch", report.Branch, "- open the pull request on the host")
 			return nil

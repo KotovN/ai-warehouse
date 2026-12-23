@@ -1,4 +1,6 @@
 id: cursor
+agentEnv:
+  - CURSOR_AGENT
 detect:
   - .cursor
   - ~/.cursor

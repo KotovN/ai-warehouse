@@ -1,4 +1,6 @@
 id: antigravity
+agentEnv:
+  - ANTIGRAVITY_AGENT
 detect:
   - .agents
   - ~/.gemini/config

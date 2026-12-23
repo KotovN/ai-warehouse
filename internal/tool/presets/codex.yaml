@@ -1,4 +1,7 @@
 id: codex
+agentEnv:
+  - CODEX_SANDBOX
+  - CODEX_CI
 detect:
   - .codex
   - ~/.codex

@@ -11,9 +11,12 @@ func New() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "aiw",
 		Aliases:      []string{"aiwarehouse"},
-		Short:        "Sync team AI assets (skills, rules, MCP, CLIs, hooks) from a git hub repo into local AI tools",
+		Short:        "Sync team AI assets (skills, rules, docs, MCP, CLIs, hooks) from a git hub repo into local AI tools",
 		SilenceUsage: true,
 	}
+	root.PersistentFlags().Bool("json", false, "output machine-readable JSON (implies --non-interactive)")
+	root.PersistentFlags().Bool("non-interactive", false, "never prompt on stdin; fail or skip actions that require confirmation")
+
 	root.AddCommand(
 		newInit(),
 		newPull(),
@@ -152,11 +155,11 @@ func newStatus() *cobra.Command {
 }
 
 func newDoctor() *cobra.Command {
-	var asJSON bool
-	cmd := &cobra.Command{Use: "doctor", Short: "Diagnose configuration and tool issues"}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
-	cmd.RunE = func(c *cobra.Command, _ []string) error { return runDoctor(c, asJSON) }
-	return cmd
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Diagnose configuration and tool issues",
+		RunE:  func(c *cobra.Command, _ []string) error { return runDoctor(c) },
+	}
 }
 
 func newUninstall() *cobra.Command {

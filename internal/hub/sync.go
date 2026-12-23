@@ -55,6 +55,7 @@ func (s Syncer) Pull(dryRun bool) (Report, error) {
 	if err != nil {
 		return report, err
 	}
+	rawRes.IncludeBuiltinSkill = true
 	res := FilterResources(rawRes, s.Ignore)
 
 	scope := s.Scope
@@ -167,6 +168,9 @@ func FilterResources(res tool.Resources, ignore []string) tool.Resources {
 		return res
 	}
 	out := res
+	if config.IsIgnored(ignore, "skill", tool.BuiltinSkillName) {
+		out.IncludeBuiltinSkill = false
+	}
 	out.Skills = nil
 	for _, sk := range res.Skills {
 		if !config.IsIgnored(ignore, "skill", sk.Name) {

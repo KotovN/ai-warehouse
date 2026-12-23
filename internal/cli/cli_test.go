@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,12 +10,24 @@ import (
 	"time"
 
 	"github.com/KotovN/ai-warehouse/internal/config"
+	"github.com/KotovN/ai-warehouse/internal/tool"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func setupIsolatedEnv(t *testing.T) (home, hubDir, projDir string) {
 	t.Helper()
+	// Clear CI and AI agent environment variables so tests behave deterministically
+	// even when executed inside GitHub Actions or an AI coding agent session.
+	for _, k := range truthyEnvVars {
+		t.Setenv(k, "")
+	}
+	for _, k := range fallbackAgentEnvVars {
+		t.Setenv(k, "")
+	}
+	for _, k := range tool.AgentEnvVars() {
+		t.Setenv(k, "")
+	}
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -37,6 +50,8 @@ func setupIsolatedEnv(t *testing.T) (home, hubDir, projDir string) {
 	os.WriteFile(filepath.Join(hubDir, "clis", "clis.yaml"), []byte("clis:\n  go:\n    check: go version\n    url: https://go.dev\n    install: winget install GoLang.Go\n  fakecli:\n    check: definitely-missing-cmd-xyz --version\n    url: https://example.test/fakecli\n    install:\n      windows: echo install-win\n      darwin: echo install-mac\n      linux: echo install-linux\n    uninstall:\n      windows: echo uninstall-win\n      darwin: echo uninstall-mac\n      linux: echo uninstall-linux\n"), 0o644)
 	os.MkdirAll(filepath.Join(hubDir, "docs"), 0o755)
 	os.WriteFile(filepath.Join(hubDir, "docs", "onboarding.md"), []byte("# Welcome\n"), 0o644)
+	os.MkdirAll(filepath.Join(hubDir, "tools"), 0o755)
+	os.WriteFile(filepath.Join(hubDir, "tools", "windsurf.yaml"), []byte("id: windsurf\nagentEnv:\n  - WINDSURF_AGENT\ndetect:\n  - .windsurf\nproject:\n  skills: .windsurf/skills\n"), 0o644)
 
 	w, err := r.Worktree()
 	if err != nil {
@@ -521,5 +536,129 @@ func TestKnowledgebaseDocsEndToEnd(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(projDir, ".ai-docs", "runbooks", "deploy.md")); err != nil {
 		t.Fatalf("user-created local doc must survive uninstall: %v", err)
+	}
+}
+
+func TestAgentNativeSkillJSONAndNonInteractive(t *testing.T) {
+	_, hubDir, projDir := setupIsolatedEnv(t)
+
+	// 1. init --json outputs valid JSON, never prompts, and auto-installs built-in ai-warehouse skill.
+	out, _, err := execCLI(t, projDir, "", "init", hubDir, "--project", "--tools", "cursor,antigravity", "--json")
+	if err != nil {
+		t.Fatalf("init --json failed: %v\n%s", err, out)
+	}
+	var initResp syncJSONOutput
+	if err := json.Unmarshal([]byte(out), &initResp); err != nil {
+		t.Fatalf("init --json produced invalid JSON: %v\n%s", err, out)
+	}
+	if initResp.Action != "init" || initResp.Scope != "project" || len(initResp.Installed) != 2 || len(initResp.MissingClis) != 1 {
+		t.Fatalf("unexpected init JSON payload: %+v", initResp)
+	}
+	for _, dir := range []string{
+		filepath.Join(projDir, ".cursor", "skills", tool.BuiltinSkillName),
+		filepath.Join(projDir, ".agents", "skills", tool.BuiltinSkillName),
+	} {
+		if !tool.IsUnmodifiedBuiltinSkill(dir) {
+			t.Fatalf("expected built-in skill at %s", dir)
+		}
+	}
+
+	// 2. status --json must report 0 added/edited (built-in skill must not pollute diff).
+	out, _, err = execCLI(t, projDir, "", "status", "--json")
+	if err != nil {
+		t.Fatalf("status --json failed: %v\n%s", err, out)
+	}
+	var statusResp map[string]any
+	if err := json.Unmarshal([]byte(out), &statusResp); err != nil {
+		t.Fatalf("status --json invalid: %v\n%s", err, out)
+	}
+	addedArr, _ := statusResp["added"].([]any)
+	editedArr, _ := statusResp["edited"].([]any)
+	if len(addedArr) != 0 || len(editedArr) != 0 {
+		t.Fatalf("built-in skill should not appear in status diff: %s", out)
+	}
+
+	// 3. list --json includes ai-warehouse in tool skills inventory.
+	out, _, err = execCLI(t, projDir, "", "list", "--json")
+	if err != nil {
+		t.Fatalf("list --json failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"ai-warehouse"`) {
+		t.Fatalf("list --json should include ai-warehouse skill:\n%s", out)
+	}
+
+	// 4. Simulated AI coding agent environment (CLAUDECODE=1) prevents stdin hangs:
+	//    - `pull --install-clis` skips interactive prompts without blocking
+	//    - `push -i` fails fast with an actionable message
+	//    - `cli install` without --yes fails fast with an actionable message
+	t.Setenv("CLAUDECODE", "1")
+
+	out, _, err = execCLI(t, projDir, "i\n", "pull", "--install-clis")
+	if err != nil {
+		t.Fatalf("agent pull --install-clis should not fail or hang: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "Action: [i]nstall") {
+		t.Fatalf("agent env must suppress interactive CLI prompt:\n%s", out)
+	}
+
+	if _, _, err := execCLI(t, projDir, "1\n", "push", "-i", "--dry-run"); err == nil || !strings.Contains(err.Error(), "non-interactive") {
+		t.Fatalf("expected push -i to reject non-interactive agent mode, got: %v", err)
+	}
+
+	if _, _, err := execCLI(t, projDir, "i\n", "cli", "install", "fakecli"); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("expected cli install without --yes to fail fast in non-interactive mode, got: %v", err)
+	}
+
+	// Custom IDE added in <hub>/tools/windsurf.yaml declares agentEnv: [WINDSURF_AGENT] -> must also trigger non-interactive mode!
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("WINDSURF_AGENT", "1")
+	if _, _, err := execCLI(t, projDir, "1\n", "push", "-i", "--dry-run"); err == nil || !strings.Contains(err.Error(), "non-interactive") {
+		t.Fatalf("expected custom tool agentEnv WINDSURF_AGENT to enforce non-interactive mode, got: %v", err)
+	}
+
+	// 5. `--json` works cleanly for cli install --yes, ignore add/list, push --dry-run, doctor, and uninstall.
+	out, _, err = execCLI(t, projDir, "", "cli", "install", "fakecli", "--yes", "--json")
+	if err != nil {
+		t.Fatalf("cli install --yes --json failed: %v\n%s", err, out)
+	}
+	var cliInstallResp map[string]any
+	if err := json.Unmarshal([]byte(out), &cliInstallResp); err != nil {
+		t.Fatalf("cli install --yes --json invalid JSON (subprocess stdout leaked?): %v\n%s", err, out)
+	}
+
+	out, _, err = execCLI(t, projDir, "", "ignore", "add", "cli:fakecli", "--json")
+	if err != nil {
+		t.Fatalf("ignore add --json failed: %v\n%s", err, out)
+	}
+	if err := json.Unmarshal([]byte(out), &map[string]any{}); err != nil {
+		t.Fatalf("ignore add --json invalid: %v\n%s", err, out)
+	}
+
+	out, _, err = execCLI(t, projDir, "", "doctor", "--json")
+	if err != nil {
+		t.Fatalf("doctor --json failed: %v\n%s", err, out)
+	}
+	var docResp map[string]any
+	if err := json.Unmarshal([]byte(out), &docResp); err != nil || docResp["ok"] != true {
+		t.Fatalf("doctor --json unexpected: err=%v out=%s", err, out)
+	}
+
+	os.MkdirAll(filepath.Join(projDir, ".cursor", "skills", "agent-created"), 0o755)
+	os.WriteFile(filepath.Join(projDir, ".cursor", "skills", "agent-created", "SKILL.md"), []byte("# Agent skill\n"), 0o644)
+	out, _, err = execCLI(t, projDir, "", "push", "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("push --dry-run --json failed: %v\n%s", err, out)
+	}
+	var pushResp pushJSONOutput
+	if err := json.Unmarshal([]byte(out), &pushResp); err != nil || len(pushResp.Added) != 1 || pushResp.Added[0] != "agent-created" {
+		t.Fatalf("push --dry-run --json unexpected: err=%v resp=%+v\n%s", err, pushResp, out)
+	}
+
+	out, _, err = execCLI(t, projDir, "", "uninstall", "skill:hello", "--json")
+	if err != nil {
+		t.Fatalf("uninstall --json failed: %v\n%s", err, out)
+	}
+	if err := json.Unmarshal([]byte(out), &map[string]any{}); err != nil {
+		t.Fatalf("uninstall --json invalid: %v\n%s", err, out)
 	}
 }

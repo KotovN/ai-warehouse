@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/KotovN/ai-warehouse/internal/config"
@@ -11,17 +10,27 @@ import (
 )
 
 // runDoctor prints diagnostic checks; exits non-zero when any check fails.
-func runDoctor(cmd *cobra.Command, asJSON bool) error {
+func runDoctor(cmd *cobra.Command) error {
 	part, root, cfg, _ := activeInstall()
 	checks := doctor.Run(root, cfg, part)
-	out := cmd.OutOrStdout()
-	if asJSON {
-		b, err := json.MarshalIndent(checks, "", "  ")
-		if err != nil {
+	failed := countFailed(checks)
+	if isJSON(cmd) {
+		var hints []string
+		for _, c := range checks {
+			if !c.OK {
+				hints = append(hints, fmt.Sprintf("%s: %s", c.Name, c.Detail))
+			}
+		}
+		if err := writeJSONOut(cmd, map[string]any{
+			"ok":          failed == 0,
+			"failedCount": failed,
+			"checks":      nonNilSlice(checks),
+			"hints":       nonNilSlice(hints),
+		}); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, string(b))
 	} else {
+		out := cmd.OutOrStdout()
 		for _, c := range checks {
 			mark := "ok  "
 			if !c.OK {
@@ -30,7 +39,7 @@ func runDoctor(cmd *cobra.Command, asJSON bool) error {
 			fmt.Fprintf(out, "%-20s %s  %s\n", c.Name, mark, c.Detail)
 		}
 	}
-	if failed := countFailed(checks); failed > 0 {
+	if failed > 0 {
 		return fmt.Errorf("doctor found %d failing check(s)", failed)
 	}
 	return nil
@@ -52,6 +61,62 @@ func runStatus(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	st, stErr := config.LoadState(part.State)
+	checks := doctor.Run(root, cfg, part)
+	failed := countFailed(checks)
+	items, err := hub.DiffLocalWithIgnore(root, cfg.Scope, part.Repo, "", cfg.Ignore)
+	if err != nil {
+		return err
+	}
+	var added, edited []string
+	jsonItems := make([]diffJSONItem, 0, len(items))
+	for _, it := range items {
+		if it.Status == "added" {
+			added = append(added, it.ID())
+		} else {
+			edited = append(edited, it.ID())
+		}
+		jsonItems = append(jsonItems, diffJSONItem{
+			ID:     it.ID(),
+			Kind:   it.Kind,
+			Name:   it.Name,
+			Status: it.Status,
+			Source: it.Source,
+		})
+	}
+
+	if isJSON(cmd) {
+		var hints []string
+		if len(jsonItems) > 0 {
+			hints = append(hints, "Run 'aiw push <item...>' to share selected changes via PR.")
+		}
+		if failed > 0 {
+			hints = append(hints, "Run 'aiw doctor --json' to inspect failing diagnostic checks.")
+		}
+		return writeJSONOut(cmd, map[string]any{
+			"hub":       cfg.Repo,
+			"scope":     or(cfg.Scope, "user"),
+			"root":      root,
+			"tools":     nonNilSlice(cfg.Tools),
+			"autoTools": len(cfg.Tools) == 0,
+			"ignored":   nonNilSlice(cfg.Ignore),
+			"lastPull":  st.LastPull,
+			"revision":  st.Revision,
+			"doctor": map[string]any{
+				"ok":     failed == 0,
+				"passed": len(checks) - failed,
+				"failed": failed,
+				"total":  len(checks),
+			},
+			"toShare": map[string]any{
+				"added":  nonNilSlice(added),
+				"edited": nonNilSlice(edited),
+				"items":  jsonItems,
+			},
+			"hints": nonNilSlice(hints),
+		})
+	}
+
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "hub:       %s\n", cfg.Repo)
 	fmt.Fprintf(out, "scope:     %s (%s)\n", or(cfg.Scope, "user"), root)
@@ -59,29 +124,16 @@ func runStatus(cmd *cobra.Command) error {
 	if len(cfg.Ignore) > 0 {
 		fmt.Fprintf(out, "ignored:   %v\n", cfg.Ignore)
 	}
-	if st, err := config.LoadState(part.State); err == nil {
+	if stErr == nil {
 		rev := or(st.Revision, "none")
 		if len(rev) > 8 {
 			rev = rev[:8]
 		}
 		fmt.Fprintf(out, "last pull: %s (hub @ %s)\n", or(st.LastPull, "never"), rev)
 	} else {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: unable to read state.json: %v\n", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: unable to read state.json: %v\n", stErr)
 	}
-	checks := doctor.Run(root, cfg, part)
-	fmt.Fprintf(out, "doctor:    %d/%d checks ok\n", len(checks)-countFailed(checks), len(checks))
-	items, err := hub.DiffLocalWithIgnore(root, cfg.Scope, part.Repo, "", cfg.Ignore)
-	if err != nil {
-		return err
-	}
-	var added, edited []string
-	for _, it := range items {
-		if it.Status == "added" {
-			added = append(added, it.ID())
-		} else {
-			edited = append(edited, it.ID())
-		}
-	}
+	fmt.Fprintf(out, "doctor:    %d/%d checks ok\n", len(checks)-failed, len(checks))
 	fmt.Fprintf(out, "to share:  %d added, %d edited (aiw push --dry-run for details)\n", len(added), len(edited))
 	if len(added) > 0 {
 		fmt.Fprintf(out, "  added:   %v\n", added)
